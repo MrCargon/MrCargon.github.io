@@ -2158,6 +2158,18 @@ class SpaceEnvironment {
     }
 
     /**
+     * U01: true while decorative motion should hold still - the visitor prefers reduced
+     * motion and has not pressed play on the Time panel. Play is the opt-in (the clock
+     * starts paused under reduced motion, see the constructor); pause holds it again.
+     * @returns {boolean}
+     */
+    _ambientMotionHeld() {
+        if (this.reducedMotion !== true) return false;
+        const tm = this.timeManager;
+        return !tm || typeof tm.isPaused !== 'function' || tm.isPaused();
+    }
+
+    /**
      * Resolve the Earth planet object (with mesh + radius). Rule 5: 2 asserts.
      * @returns {Object|null}
      */
@@ -5372,7 +5384,9 @@ class SpaceEnvironment {
         const animate = () => {
             const currentTime = performance.now() / 1000;
             const elapsed = currentTime - startTime;
-            const progress = Math.min(elapsed / this.transitionDuration, 1);
+            // U01: reduced motion = no camera flight; the camera arrives in one step.
+            const duration = this.reducedMotion ? 0 : this.transitionDuration;
+            const progress = duration > 0 ? Math.min(elapsed / duration, 1) : 1;
             
             // Easing function (cubic ease in/out)
             const ease = this.easeInOutCubic(progress);
@@ -5559,7 +5573,13 @@ class SpaceEnvironment {
             // starting the clock paused (see constructor) — TimeScaleManager.update
             // early-returns while paused, so there is no autonomous motion until
             // the user presses play.
-            this.solarSystem.update(deltaTime, j2000Days);
+            //
+            // U01: under reduced motion the decorative motion that runs on deltaTime (Sun
+            // flares, prominences, solar wind, corona, star and belt drift) holds still
+            // too, until the visitor presses play - their explicit opt-in to motion.
+            // Explore is left alone: its layers read reducedMotion themselves (R3 #13).
+            const ambientDt = (this._ambientMotionHeld() && !this.exploreMode) ? 0 : deltaTime;
+            this.solarSystem.update(ambientDt, j2000Days);
 
             // Update camera behavior based on selected planet
             if (this.exploreMode) {
@@ -5602,8 +5622,9 @@ class SpaceEnvironment {
             }
         }
         
-        // Update gentle rotation for background mode
-        if (this.backgroundMode) {
+        // Update gentle rotation for background mode (U01: no auto-rotation under
+        // reduced motion unless the visitor has pressed play)
+        if (this.backgroundMode && !this._ambientMotionHeld()) {
             this.updateGentleRotation(deltaTime);
         }
         

@@ -345,8 +345,9 @@ class PageManager {
             return false;
         }
         
- // Initialize space environment if available
-        const spaceResult = await this.initializeSpaceEnvironment();
+ // Initialize space environment if available - but never let the page wait on it
+ // for longer than SPACE_WAIT_MS (pages #27).
+        const spaceResult = await this._initSpaceBounded();
         if (!spaceResult) {
             console.warn('Space environment initialization failed');
  // Continue without space environment (Rule 6: Allow recovery)
@@ -365,6 +366,72 @@ class PageManager {
         this.errorCount = 0;
         
         return true;
+    }
+
+    /**
+     * Start the 3D backdrop, but give the page only SPACE_WAIT_MS of waiting (pages #27).
+     *
+     * The backdrop is optional; the portfolio is not. Before this, the first page was
+     * not rendered (and no nav handler was bound) until the scene had loaded three.js,
+     * every texture and warmed the GPU: a slow CDN or a slow phone kept the whole site
+     * behind the loading screen. Past the budget the page goes on without the scene, and
+     * the scene is handed over when it is ready (_adoptLateSpace). While it is still
+     * building it is kept OFF window.spaceEnvironment, so page code never drives a
+     * half-built scene. this.spaceStatus: 'loading' | 'ready' | 'late' | 'failed'
+     * (main.js reads it to know when to lift the loading screen).
+     */
+    async _initSpaceBounded() {
+        this.spaceStatus = 'loading';
+        const spaceInit = this.initializeSpaceEnvironment()
+            .then(ok => {
+                const env = this._spaceBooting || window.spaceEnvironment;
+                const ready = Boolean(ok && env && env.initialized);
+                if (this.spaceStatus === 'late') {
+                    if (ready) this._adoptLateSpace(env);
+                    else this.spaceStatus = 'failed';
+                } else {
+                    this.spaceStatus = ready ? 'ready' : 'failed';
+                }
+                return ok;
+            })
+            .catch(() => { this.spaceStatus = 'failed'; return false; });
+        let timer = null;
+        const timeout = new Promise(resolve => {
+            timer = setTimeout(() => resolve('slow'), PageManager.SPACE_WAIT_MS);
+        });
+        const first = await Promise.race([spaceInit, timeout]);
+        clearTimeout(timer);
+        if (first !== 'slow') return first;
+
+        console.warn(`3D backdrop not ready after ${PageManager.SPACE_WAIT_MS} ms - showing the page without it`);
+        this.spaceStatus = 'late';
+        const env = window.spaceEnvironment;
+        if (env && !env.initialized) window.spaceEnvironment = null;
+        return false;
+    }
+
+    /**
+     * Hand a scene that finished after the page was shown over to the current page.
+     * Main is re-rendered from cache so its controls bind to the scene (the same path a
+     * normal visit takes); any other page just gets the scene as its backdrop.
+     */
+    _adoptLateSpace(env, tries = 0) {
+        if (this.isTransitioning && tries < 40) {
+            setTimeout(() => this._adoptLateSpace(env, tries + 1), 250);
+            return;
+        }
+        window.spaceEnvironment = env;
+        this.spaceStatus = 'ready';
+        console.log('3D backdrop arrived late - attaching it to the current page');
+        if (this.currentPage === 'main') {
+            this.isTransitioning = true;
+            this.loadAndRenderPage('main')
+                .catch(e => console.warn('Late backdrop attach failed:', e))
+                .finally(() => { this.isTransitioning = false; });
+        } else if (this.currentPage) {
+            this.showSpaceAsBackground();
+            this.updateTimeControlsVisibility();
+        }
     }
 
     /**
@@ -406,8 +473,12 @@ class PageManager {
  // Listen for THREE.js ready event
                 const threeJSReady = await this.waitForThreeJSReady();
                 if (threeJSReady && !window.spaceEnvironment) {
-                    window.spaceEnvironment = new SpaceEnvironment();
-                    await window.spaceEnvironment.init();
+                    const env = new SpaceEnvironment();
+                    this._spaceBooting = env;
+                    // Published early so Earth can reuse the live renderer - unless the
+                    // page has already gone on without the scene (_initSpaceBounded).
+                    if (this.spaceStatus !== 'late') window.spaceEnvironment = env;
+                    await env.init();
                     // Space environment initialized successfully
                     return true;
                 } else if (window.spaceEnvironment) {
@@ -3677,6 +3748,12 @@ class PageManager {
         console.log('PageManager: Resources cleaned up');
     }
 }
+
+// How long the first page waits for the optional 3D backdrop before it is shown without
+// it (pages #27). A normal load is ready well inside this (~7 s even on software WebGL);
+// past it the scene is attached when it arrives (_adoptLateSpace). Set BEFORE the
+// auto-initialise below: init() reads it synchronously on the first tick.
+PageManager.SPACE_WAIT_MS = 8000;
 
 // Create global instance
 window.PageManager = PageManager;

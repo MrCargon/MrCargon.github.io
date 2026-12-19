@@ -939,152 +939,141 @@ class ComponentLoader {
 /**
  * Initialize application when DOM is loaded
  */
-document.addEventListener('DOMContentLoaded', () => {
-    // Performance timer start
-    const startTime = performance.now();
+document.addEventListener('DOMContentLoaded', () => { startApp(); });
 
-    // Initialize ComponentLoader static properties
-    ComponentLoader.initialize();
+// Startup budgets (pages #27/#28). The 3D backdrop is optional; the portfolio is not.
+// BACKDROP_WAIT_MS: how long the loading screen waits for the scene once the managers
+// are in (PageManager.SPACE_WAIT_MS gives up a little earlier and renders the page).
+// MAX_MS: hard stop from DOMContentLoaded. However startup goes (a stalled fetch, a
+// throw, a missing script), the content is revealed and the overlay removed by then.
+const STARTUP_BACKDROP_WAIT_MS = 10000;
+const STARTUP_MAX_MS = 15000;
 
-    // Create loading screen instance with phase tracking
-    window.loadingScreen = new LoadingScreen();
-    window.loadingScreen.startMemoryTracking();
-    window.loadingScreen.updateProgress(0, 'Initializing...');
+/** Remove the loading overlay, with or without the LoadingScreen class. */
+function hideLoadingOverlay() {
+    try {
+        if (window.loadingScreen && typeof window.loadingScreen.hide === 'function') {
+            window.loadingScreen.hide();
+            return;
+        }
+    } catch (e) {
+        console.warn('LoadingScreen.hide failed:', e);
+    }
+    const el = document.getElementById('loading-screen');
+    if (el) { el.style.display = 'none'; el.setAttribute('aria-hidden', 'true'); }
+}
 
-    // Define components to load - Let PageManager handle page content
+function revealContent() {
+    const contentEl = document.getElementById('content');
+    if (contentEl) contentEl.classList.remove('hidden');
+}
+
+/**
+ * Wait for the 3D scene, but only as long as waiting is worth it: resolves when the
+ * scene is ready, when PageManager has given up on it or found it unavailable and has
+ * rendered the first page, or at maxMs (pages #27: this used to poll 20 s even after
+ * three.js had already failed).
+ */
+function waitForBackdrop(maxMs) {
+    return new Promise((resolve) => {
+        const started = performance.now();
+        const timer = setInterval(() => {
+            const env = window.spaceEnvironment;
+            const pm = window.pageManager;
+            const settled = pm && pm.spaceStatus && pm.spaceStatus !== 'loading' && pm.currentPage;
+            if (env?.initialized || settled) {
+                clearInterval(timer);
+                resolve(true);
+            } else if (performance.now() - started >= maxMs) {
+                clearInterval(timer);
+                console.warn('⚠️ 3D backdrop still loading - showing the page without waiting');
+                resolve(false);
+            }
+        }, 100);
+    });
+}
+
+/** Header and footer, in parallel; PageManager handles page content. */
+async function loadShellComponents(startTime) {
     const components = [
         { url: 'src/components/header/header.html', id: 'header-container' },
         { url: 'src/components/footer/footer.html', id: 'footer-container' }
     ];
+    const results = await Promise.all(components.map(comp =>
+        ComponentLoader.loadComponent(comp.url, comp.id).then(success => {
+            window.loadingScreen?.updateMemoryMetrics();
+            return success;
+        })
+    ));
+    window.loadingScreen?.completePhase('components');
+    if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+        window.perf = window.perf || {};
+        window.perf.componentsLoaded = performance.now() - startTime;
+    }
+    const successCount = results.filter(result => result === true).length;
+    if (successCount === results.length) {
+        console.log('✅ All components loaded successfully');
+    } else {
+        console.warn(`⚠️ ${successCount}/${results.length} components loaded successfully`);
+    }
+}
 
-    let loadedCount = 0;
-
-    // Load components with phase-based progress tracking
-    Promise.all(
-        components.map(comp =>
-            ComponentLoader.loadComponent(comp.url, comp.id)
-                .then(success => {
-                    loadedCount++;
-                    // Update memory metrics as components load
-                    window.loadingScreen?.updateMemoryMetrics();
-                    return success;
-                })
-        )
-    ).then(results => {
-        // Mark components phase complete
-        window.loadingScreen?.completePhase('components');
-        // Record components loaded time
-        if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
-            window.perf = window.perf || {};
-            window.perf.componentsLoaded = performance.now() - startTime;
-        }
-        
-        // Log component loading results
-        const successCount = results.filter(result => result === true).length;
-        const totalCount = results.length;
-        
-        if (successCount === totalCount) {
-            console.log('✅ All components loaded successfully');
+/**
+ * Application startup: one guarded path with one exit (pages #28). Every outcome -
+ * success, a throw anywhere, or the hard time limit - goes through finish(), which
+ * reveals the content and removes the overlay exactly once.
+ */
+async function startApp() {
+    const startTime = performance.now();
+    let finished = false;
+    let safety = null;
+    const finish = (errorMessage) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(safety);
+        revealContent();
+        if (errorMessage) {
+            try { window.loadingScreen?.setError(errorMessage); } catch (e) { console.warn('setError failed:', e); }
+            setTimeout(hideLoadingOverlay, 3000);
         } else {
-            console.warn(`⚠️ ${successCount}/${totalCount} components loaded successfully`);
+            setTimeout(hideLoadingOverlay, 200);
         }
-        
-        // Load page-specific managers - PageManager will auto-initialize itself
-        setTimeout(async () => {
-            try {
-                // Signal THREE.js phase starting
-                window.loadingScreen?.completePhase('threeJS');
+    };
+    safety = setTimeout(() => {
+        console.warn(`⚠️ Startup still busy after ${STARTUP_MAX_MS} ms - showing the page`);
+        finish(null);
+    }, STARTUP_MAX_MS);
 
-                // Load essential page managers
-                await loadPageManagers();
-
-                // Signal scene creation phase
-                window.loadingScreen?.completePhase('scene');
-
-                // Wait for SpaceEnvironment to be fully initialized
-                // Poll for initialization with timeout
-                console.log('⏳ Waiting for SpaceEnvironment to initialize...');
-                const waitForSpaceEnvironment = () => {
-                    return new Promise((resolve) => {
-                        let attempts = 0;
-                        const maxAttempts = 200; // 20 seconds max wait (textures take time)
-                        const checkInterval = setInterval(() => {
-                            attempts++;
-                            // Check if SpaceEnvironment is initialized
-                            const spaceEnv = window.spaceEnvironment;
-                            if (spaceEnv?.initialized) {
-                                clearInterval(checkInterval);
-                                console.log(`✅ SpaceEnvironment ready after ${attempts * 100}ms`);
-                                resolve(true);
-                            } else if (attempts >= maxAttempts) {
-                                clearInterval(checkInterval);
-                                console.warn('⚠️ SpaceEnvironment initialization timeout - proceeding anyway');
-                                resolve(false);
-                            } else if (attempts % 10 === 0) {
-                                // Log every second
-                                console.log(`⏳ Still waiting for SpaceEnvironment... (${attempts * 100}ms)`);
-                            }
-                        }, 100);
-                    });
-                };
-
-                await waitForSpaceEnvironment();
-
-                // Signal textures loaded
-                window.loadingScreen?.completePhase('textures');
-
-                if (window.pageManager) {
-                    console.log('✅ PageManager auto-initialized successfully');
-                } else {
-                    console.warn('⚠️ PageManager auto-initialization may have failed');
-                }
-
-                // Final phase and memory report
-                window.loadingScreen?.completePhase('finalize');
-                window.loadingScreen?.getMemoryReport();
-
-                // NOW reveal content and hide loading screen
-                const contentEl = document.getElementById('content');
-                if (contentEl) {
-                    contentEl.classList.remove('hidden');
-                    console.log('✅ Content structure revealed');
-                }
-
-                // Hide loading screen with slight delay for smooth transition
-                setTimeout(() => {
-                    window.loadingScreen?.hide();
-                    console.log('✅ Loading screen hidden - 3D scene ready');
-                }, 200);
-
-            } catch (error) {
-                console.error('❌ Page managers loading failed:', error);
-                window.loadingScreen?.setError('3D initialization failed. Basic navigation available.');
-
-                // Still reveal content on error
-                const contentEl = document.getElementById('content');
-                if (contentEl) {
-                    contentEl.classList.remove('hidden');
-                }
-            }
-        }, 100);
-        
-    }).catch(error => {
-        console.error('❌ Component loading failed:', error);
-
-        // Still reveal content even if everything fails
-        const contentEl = document.getElementById('content');
-        if (contentEl) {
-            contentEl.classList.remove('hidden');
-            console.log('✅ Content revealed despite errors');
+    try {
+        // Optional extras: a missing LoadingScreen or ComponentLoader must not stop startup.
+        try {
+            ComponentLoader.initialize();
+            window.loadingScreen = new LoadingScreen();
+            window.loadingScreen.startMemoryTracking();
+            window.loadingScreen.updateProgress(0, 'Initializing...');
+        } catch (e) {
+            console.warn('Loading screen unavailable:', e);
         }
 
-        // Show error message then hide loading screen
-        window.loadingScreen?.setError('Some components failed to load. The application may have limited functionality.');
-        setTimeout(() => {
-            window.loadingScreen?.hide();
-        }, 3000);
-    });
-});
+        await loadShellComponents(startTime);
+        window.loadingScreen?.completePhase('threeJS');
+        await loadPageManagers();
+        window.loadingScreen?.completePhase('scene');
+
+        console.log('⏳ Waiting for SpaceEnvironment to initialize...');
+        await waitForBackdrop(STARTUP_BACKDROP_WAIT_MS);
+        window.loadingScreen?.completePhase('textures');
+
+        if (!window.pageManager) console.warn('⚠️ PageManager auto-initialization may have failed');
+
+        window.loadingScreen?.completePhase('finalize');
+        window.loadingScreen?.getMemoryReport();
+        finish(null);
+    } catch (error) {
+        console.error('❌ Startup failed:', error);
+        finish('Some components failed to load. The application may have limited functionality.');
+    }
+}
 
 /**
  * Add performance monitoring in development mode

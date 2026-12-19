@@ -45,3 +45,7 @@ THREE.LineSegments2 = LineSegments2;
 // silently. Verified the hard way.
 window.THREE = THREE;
 window.__threeReady = true;
+// This module loads async (index.html), so it can finish after DOMContentLoaded: say so
+// now rather than at window load, which can be much later. boot.js still sends
+// threejs-ready/threejs-failed on load; every listener removes itself, so twice is harmless.
+window.dispatchEvent(new CustomEvent('threejs-ready'));

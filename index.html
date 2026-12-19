@@ -212,9 +212,10 @@
 
          Why this keeps the rest of the site working: every simulation class below is a
          plain classic script that only touches THREE at RUNTIME (inside constructors and
-         methods), never at class-definition time - verified before the upgrade. Module
-         scripts are deferred, so they run after those classes are defined but BEFORE the
-         window 'load' event, which is when anything actually instantiates them. -->
+         methods), never at class-definition time - verified before the upgrade. The
+         module loads async (see below) and only sets window.THREE, so it may run before
+         or after those classes are defined; the scene is created only once THREE is
+         there (threejs-ready). -->
     <!-- Import map below MUST stay strict JSON — no comments, no trailing commas.
          A comment inside it silently kills the whole map ("Failed to parse import
          map: invalid JSON") and then every `import 'three'` fails to resolve.
@@ -240,7 +241,12 @@
       }
     }
     </script>
-    <script type="module" src="src/three-boot.js"></script>
+    <!-- async (pages #27): a plain module script is deferred, and the browser holds
+         DOMContentLoaded until it has run - so a slow or stalled CDN held the WHOLE site
+         behind the loading screen. async lets the page start without three.js; the
+         scene waits for it (threejs-ready, sent by three-boot.js and on load by boot.js)
+         and gives up cleanly if it never comes. -->
+    <script type="module" src="src/three-boot.js" async></script>
     <!-- Synchronous on purpose: the inline script it replaced ran here, during parsing,
          so its 'load' listener is registered before every deferred script's. -->
     <script src="src/boot.js"></script>

@@ -411,9 +411,9 @@ class PageManager {
     }
 
     /**
-     * Hand a scene that finished after the page was shown over to the current page.
-     * Main is re-rendered from cache so its controls bind to the scene (the same path a
-     * normal visit takes); any other page just gets the scene as its backdrop.
+     * Hand a scene that finished after the page was shown over to the current page, in
+     * place (no re-render: the visitor may already be using the page). On Main this is
+     * the scene half of initMainPage; any other page gets the scene as its backdrop.
      */
     _adoptLateSpace(env, tries = 0) {
         if (this.isTransitioning && tries < 40) {
@@ -423,14 +423,21 @@ class PageManager {
         window.spaceEnvironment = env;
         this.spaceStatus = 'ready';
         console.log('3D backdrop arrived late - attaching it to the current page');
-        if (this.currentPage === 'main') {
-            this.isTransitioning = true;
-            this.loadAndRenderPage('main')
-                .catch(e => console.warn('Late backdrop attach failed:', e))
-                .finally(() => { this.isTransitioning = false; });
-        } else if (this.currentPage) {
-            this.showSpaceAsBackground();
+        try {
+            if (this.currentPage === 'main') {
+                env.setBackgroundMode(false);
+                env.show(true);
+                this.setupPlanetNavigation();
+                this.setupCameraControls();
+                env.connectUIControls();            // binds once per rendered page
+                const timePanel = document.getElementById('time-panel-inline');
+                if (timePanel && env.timeControlUI) env.timeControlUI.attachToContainer(timePanel);
+            } else if (this.currentPage) {
+                this.showSpaceAsBackground();
+            }
             this.updateTimeControlsVisibility();
+        } catch (e) {
+            console.warn('Late backdrop attach failed:', e);
         }
     }
 

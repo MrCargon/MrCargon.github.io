@@ -948,8 +948,9 @@ document.addEventListener('DOMContentLoaded', () => { startApp(); });
 // MAX_MS: hard stop. However startup goes (a stalled fetch, a throw, a missing script),
 // the content is revealed and the overlay removed by then. The clock is started by
 // src/startup-guard.js at the top of index.html (from navigation start), because a stalled
-// deferred script holds back DOMContentLoaded and this file never runs (Astra bundle 5);
-// without the guard it counts from DOMContentLoaded as before.
+// deferred script holds back DOMContentLoaded and this file never runs (Astra bundle 5).
+// This file uses the same navigation-relative deadline even when the guard is missing or
+// late (Astra N05: it used to count from DOMContentLoaded then, up to 15 s late).
 const STARTUP_FIRST_PAGE_WAIT_MS = 10000;
 const STARTUP_MAX_MS = 15000;
 
@@ -1035,9 +1036,10 @@ async function loadShellComponents(startTime) {
 async function startApp() {
     const startTime = performance.now();
     const guard = window.__startupHardStop;
+    // performance.now() counts from navigation start, as the guard's deadline does.
     const deadline = (guard && typeof guard.deadline === 'number')
-        ? Math.min(guard.deadline, startTime + STARTUP_MAX_MS)
-        : startTime + STARTUP_MAX_MS;
+        ? Math.min(guard.deadline, STARTUP_MAX_MS)
+        : STARTUP_MAX_MS;
     let finished = false;
     const finish = (errorMessage) => {
         if (finished) return;

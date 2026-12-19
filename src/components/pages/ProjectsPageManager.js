@@ -985,6 +985,13 @@ class ProjectsPageManager {
         // Generate modal content
         this.generateModalContent(projectData);
         
+        // A close still animating must not hide this reopened dialog (Astra N02: its
+        // timer used to set display:none under a live focus trap, swallowing Tab).
+        if (this.infoHideTimer) {
+            clearTimeout(this.infoHideTimer);
+            this.infoHideTimer = null;
+        }
+
         // Show modal with CSS class system
         this.projectInfoModal.style.display = 'flex';
         this.projectInfoModal.classList.add('active');
@@ -1028,12 +1035,16 @@ class ProjectsPageManager {
         document.body.classList.remove('project-modal-open');
         document.body.style.overflow = '';
         
-        // Wait for animation before hiding
-        setTimeout(() => {
-            this.projectInfoModal.style.display = 'none';
-            if (this.projectInfoContent) {
-                this.projectInfoContent.innerHTML = '';
-            }
+        // Wait for animation before hiding. Tracked so a reopen or cleanup cancels it,
+        // and it only hides a dialog that is still closed (N02).
+        const modal = this.projectInfoModal;
+        const content = this.projectInfoContent;
+        if (this.infoHideTimer) clearTimeout(this.infoHideTimer);
+        this.infoHideTimer = setTimeout(() => {
+            this.infoHideTimer = null;
+            if (modal.classList.contains('active')) return;
+            modal.style.display = 'none';
+            if (content) content.innerHTML = '';
         }, 300);
         
         console.log('📋 Project info modal closed');
@@ -1400,6 +1411,10 @@ class ProjectsPageManager {
             this.releaseInfoFocus();
             this.releaseInfoFocus = null;
         }
+        if (this.infoHideTimer) {
+            clearTimeout(this.infoHideTimer);
+            this.infoHideTimer = null;
+        }
         if (this.gameHideTimer) {
             clearTimeout(this.gameHideTimer);
             this.gameHideTimer = null;
@@ -1460,10 +1475,13 @@ class ProjectsPageManager {
         let timer = null;
         const aborter = typeof AbortController === 'function' ? new AbortController() : null;
         let onLoad = null;
+        // Every way out (answer, timeout, cancel) also aborts the HEAD request: a
+        // timeout used to leave it running (Astra N10). Aborting a settled fetch is a no-op.
         const stop = () => {
             settled = true;
             clearTimeout(timer);
             frame.removeEventListener('load', onLoad);
+            if (aborter) aborter.abort();
         };
         const finish = (ok, reason) => {
             if (settled) return;
@@ -1487,7 +1505,6 @@ class ProjectsPageManager {
         return () => {
             if (settled) return;
             stop();
-            if (aborter) aborter.abort();
         };
     }
 

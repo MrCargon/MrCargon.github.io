@@ -31,6 +31,8 @@ class PageManager {
  // Rule 3: Pre-allocated core properties
         this.contentContainer = document.getElementById('page-container');
         this.currentPage = null;
+        this._committedPage = null;   // last page a navigation committed (N04)
+        this._spaceGen = 0;           // scene build generation; destroy() bumps it (N01)
         this.isTransitioning = false;
         this.errorCount = 0;
         this.maxErrors = 5; // Rule 2: Fixed error limit
@@ -375,20 +377,33 @@ class PageManager {
      * SPACE_WAIT_MS is kept only to log a slow scene.
      * this.spaceStatus: 'loading' | 'late' (still loading past SPACE_WAIT_MS) |
      * 'pending' (ready, waiting for a committed page) | 'ready' (attached) | 'failed'.
-     * Resolves true when the scene is ready, false when it failed.
+     * Resolves true when the scene is ready, false when it failed or the manager was
+     * destroyed meanwhile.
+     *
+     * Each build carries a generation number; destroy() bumps it (Astra N01). A build
+     * that finishes for a destroyed manager is disposed of instead of being published,
+     * so it can never overwrite window.spaceEnvironment or live on as an orphan scene.
      */
     _initSpaceBounded() {
+        const gen = ++this._spaceGen;
         this.spaceStatus = 'loading';
         this._pendingSpace = null;
-        const slowTimer = setTimeout(() => {
-            if (this.spaceStatus !== 'loading') return;
+        clearTimeout(this._spaceSlowTimer);
+        this._spaceSlowTimer = setTimeout(() => {
+            this._spaceSlowTimer = null;
+            if (gen !== this._spaceGen || this.spaceStatus !== 'loading') return;
             this.spaceStatus = 'late';
             console.warn(`3D backdrop not ready after ${PageManager.SPACE_WAIT_MS} ms - the page is shown without it until it arrives`);
         }, PageManager.SPACE_WAIT_MS);
-        return this.initializeSpaceEnvironment()
-            .then(ok => {
-                const env = this._spaceBooting || window.spaceEnvironment;
-                if (!(ok && env && env.initialized)) {
+        const done = () => {
+            if (gen !== this._spaceGen) return;
+            clearTimeout(this._spaceSlowTimer);
+            this._spaceSlowTimer = null;
+        };
+        return this.initializeSpaceEnvironment(gen)
+            .then(env => {
+                if (gen !== this._spaceGen) return false;   // destroyed: already disposed
+                if (!(env && env.initialized)) {
                     this.spaceStatus = 'failed';
                     return false;
                 }
@@ -398,12 +413,16 @@ class PageManager {
                     return true;
                 }
                 this._pendingSpace = env;
+                this._spaceAttachTries = 0;
                 this.spaceStatus = 'pending';
                 this._attachPendingSpace();
                 return true;
             })
-            .catch(() => { this.spaceStatus = 'failed'; return false; })
-            .finally(() => clearTimeout(slowTimer));
+            .catch(() => {
+                if (gen === this._spaceGen) this.spaceStatus = 'failed';
+                return false;
+            })
+            .finally(done);
     }
 
     /**
@@ -430,13 +449,22 @@ class PageManager {
      * while no page is committed, or mid-transition, waits as _pendingSpace and is
      * attached by the next committed page (Astra bundle 4, F02). On Main this is the
      * scene half of initMainPage; any other page gets the scene as its backdrop.
+     *
+     * "Committed" means a navigation to this page succeeded (_committedPage, set by
+     * navigateToPage, cleared when a page is torn down): a navigation that failed after
+     * the old page was cleaned up leaves no page to attach to (Astra N04).
+     * The scene is published first (the helpers below read window.spaceEnvironment) but
+     * only marked ready once they all succeeded. If one throws, it is unpublished and
+     * kept pending for one more try at the next committed page, then given up (N03).
+     * Returns true when attached.
      */
     _attachPendingSpace() {
         const env = this._pendingSpace;
         if (!env || !this.currentPage || this.isTransitioning) return false;
+        if (this._committedPage !== this.currentPage) return false;
+        const previous = window.spaceEnvironment;
         this._pendingSpace = null;
         window.spaceEnvironment = env;
-        this.spaceStatus = 'ready';
         console.log('3D backdrop ready - attaching it to the current page');
         try {
             if (this.currentPage === 'main') {
@@ -453,25 +481,46 @@ class PageManager {
             this.updateTimeControlsVisibility();
         } catch (e) {
             console.warn('Backdrop attach failed:', e);
+            window.spaceEnvironment = previous;
+            this._spaceAttachTries = (this._spaceAttachTries || 0) + 1;
+            if (this._spaceAttachTries < PageManager.SPACE_ATTACH_TRIES) {
+                this._pendingSpace = env;           // the next committed page tries again
+                this.spaceStatus = 'pending';
+            } else {
+                this.spaceStatus = 'failed';
+                PageManager._disposeScene(env);
+            }
+            return false;
         }
+        this.spaceStatus = 'ready';
         return true;
+    }
+
+    /** Dispose of a scene nobody will use (destroyed manager, attach given up). */
+    static _disposeScene(env) {
+        if (!env || typeof env.dispose !== 'function') return;
+        try { env.dispose(); } catch (e) { console.warn('Scene dispose failed:', e); }
     }
 
     /**
      * Initialize space environment with bounded attempts
      * Purpose: Load space environment with retry logic
+     * Resolves the built (or already attached) scene, or null. `gen` is the build's
+     * generation (_initSpaceBounded): checked after every await, so a manager destroyed
+     * meanwhile stops here, and a scene it finished building is disposed of (Astra N01).
      * Rule 4: ≤60 lines | Rule 5: 2+ assertions | Rule 2: Bounded retries
      */
-    async initializeSpaceEnvironment() {
+    async initializeSpaceEnvironment(gen = this._spaceGen) {
  // Rule 5: Validate environment
         if (!window || !document) {
             console.error('Environment not ready for space initialization');
-            return false;
+            return null;
         }
         
         if (window.spaceEnvironment) {
-            return true;
+            return window.spaceEnvironment;
         }
+        const stale = () => gen !== this._spaceGen;
         
         try {
  // Rule 2: Bounded script loading attempts
@@ -480,6 +529,7 @@ class PageManager {
             
             while (attempts < maxAttempts) {
                 const scriptLoaded = await this.loadSpaceScript();
+                if (stale()) return null;
                 if (scriptLoaded) {
                     break;
                 }
@@ -488,6 +538,7 @@ class PageManager {
                 if (attempts < maxAttempts) {
  // Rule 2: Fixed delay between attempts
                     await this.delay(1000 * attempts);
+                    if (stale()) return null;
                 }
             }
             
@@ -495,25 +546,32 @@ class PageManager {
             if (window.SpaceEnvironment) {
  // Listen for THREE.js ready event
                 const threeJSReady = await this.waitForThreeJSReady();
+                if (stale()) return null;
                 if (threeJSReady && !window.spaceEnvironment) {
                     const env = new SpaceEnvironment();
                     // Kept off window.spaceEnvironment until it is built and a page has
                     // committed (_attachPendingSpace); Earth finds its live renderer here.
                     this._spaceBooting = env;
-                    await env.init();
-                    // Space environment initialized successfully
-                    return true;
+                    try {
+                        await env.init();
+                    } finally {
+                        if (stale()) {
+                            if (this._spaceBooting === env) this._spaceBooting = null;
+                            PageManager._disposeScene(env);
+                        }
+                    }
+                    return stale() ? null : env;
                 } else if (window.spaceEnvironment) {
                     // Space environment already exists
-                    return true;
+                    return window.spaceEnvironment;
                 }
             }
             
-            return false;
+            return null;
             
         } catch (error) {
             console.warn('Space environment initialization error:', error);
-            return false; // Rule 6: Allow recovery
+            return null; // Rule 6: Allow recovery
         }
     }
 
@@ -803,6 +861,8 @@ class PageManager {
             if (!loadResult) {
                 throw new Error(`Failed to load page: ${pageName}`);
             }
+            // This page's DOM and controller are ready: a waiting scene may join it (N04).
+            this._committedPage = this.currentPage;
             
  // Update UI state
             this.updateUIState(pageName);
@@ -819,7 +879,8 @@ class PageManager {
             return false;
         } finally {
             this.isTransitioning = false;
-            // A scene that became ready while this page was loading joins it now (F02).
+            // A scene that became ready while this page was loading joins it now (F02),
+            // if the page committed; after a failure it keeps waiting (N04).
             this._attachPendingSpace();
         }
     }
@@ -1012,6 +1073,8 @@ class PageManager {
             && typeof window.spaceEnvironment.exitExploreMode === 'function') {
             window.spaceEnvironment.exitExploreMode(true);
         }
+        // Its DOM is going: no scene attaches to it until a navigation commits (N04).
+        this._committedPage = null;
 
  // Rule 5: Validate cleanup prerequisites
         if (!this.currentPage) {
@@ -3732,6 +3795,14 @@ class PageManager {
 
     /** A waiting scene or a game frame check must not act on a destroyed manager. */
     _cancelBackgroundWork() {
+        // A scene still building is disposed of when it finishes (stale generation,
+        // initializeSpaceEnvironment); one built but not attached is disposed of now (N01).
+        this._spaceGen++;
+        clearTimeout(this._spaceSlowTimer);
+        this._spaceSlowTimer = null;
+        if (this._pendingSpace && this._pendingSpace !== window.spaceEnvironment) {
+            PageManager._disposeScene(this._pendingSpace);
+        }
         this._pendingSpace = null;
         if (this._cancelGameWatch) this._cancelGameWatch();
         this._cancelGameWatch = null;
@@ -3830,6 +3901,9 @@ class PageManager {
 // Astra bundle 4: the first page no longer waits for the scene, it is attached when it
 // arrives, _attachPendingSpace). Set BEFORE the auto-initialise below.
 PageManager.SPACE_WAIT_MS = 8000;
+// How many times a ready scene is offered to a committed page if attaching it throws
+// (Astra N03): the first try and one retry at the next page, then it is given up.
+PageManager.SPACE_ATTACH_TRIES = 2;
 
 // Create global instance
 window.PageManager = PageManager;

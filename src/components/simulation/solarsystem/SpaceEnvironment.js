@@ -1732,6 +1732,28 @@ class SpaceEnvironment {
     }
 
     /**
+     * One frame of the cosmology features. Under reduced motion they hold still until
+     * the visitor presses Play, like the rest of the decorative motion (Astra A05). A
+     * cosmic-scale jump the visitor asked for lands at once instead of freezing
+     * half-way, as camera flights do under reduced motion.
+     * @param {number} deltaTime seconds
+     */
+    _updateCosmology(deltaTime) {
+        console.assert(typeof deltaTime === 'number', '_updateCosmology: number delta');
+        const f = this.cosmologyFeatures;
+        if (!f) return;
+        const held = this._ambientMotionHeld();
+        const dt = held ? 0 : deltaTime;
+        if (held && f.cosmicScale && f.cosmicScale.isTransitioning
+            && typeof f.cosmicScale.updateTransition === 'function') {
+            f.cosmicScale.updateTransition(1e6); // progress >= 1: completes now
+        }
+        for (const key of ['gravitationalWaves', 'darkMatterHalo', 'exoplanetSystems', 'stringTheory', 'cosmicScale']) {
+            if (f[key]) f[key].update(dt);
+        }
+    }
+
+    /**
      * One frame of the particle scene. Returns true if it drew.
      * Rule 5: 2 asserts | Rule 6: silent no-op if the field failed to build.
      */
@@ -1762,6 +1784,12 @@ class SpaceEnvironment {
         // ParticleField3D.step() takes no argument (its timestep is fixed for stability);
         // OrbitalCloud.step(dt) advances the probability current in real time. Passing dt
         // to both is harmless and keeps this one call site.
+        // Reduced motion (Astra A05): no step and no camera drift until the visitor
+        // presses Play; the still frame is still drawn (resize, reseed).
+        if (this._ambientMotionHeld()) {
+            sim.render(0, this.width, this.height);
+            return true;
+        }
         sim.step(dt);
         sim.render(dt, this.width, this.height);
         return true;
@@ -5618,21 +5646,7 @@ class SpaceEnvironment {
             }
 
             // Update cosmology features (Phase 5)
-            if (this.cosmologyFeatures.gravitationalWaves) {
-                this.cosmologyFeatures.gravitationalWaves.update(deltaTime);
-            }
-            if (this.cosmologyFeatures.darkMatterHalo) {
-                this.cosmologyFeatures.darkMatterHalo.update(deltaTime);
-            }
-            if (this.cosmologyFeatures.exoplanetSystems) {
-                this.cosmologyFeatures.exoplanetSystems.update(deltaTime);
-            }
-            if (this.cosmologyFeatures.stringTheory) {
-                this.cosmologyFeatures.stringTheory.update(deltaTime);
-            }
-            if (this.cosmologyFeatures.cosmicScale) {
-                this.cosmologyFeatures.cosmicScale.update(deltaTime);
-            }
+            this._updateCosmology(deltaTime);
         }
         
         // Update gentle rotation for background mode (U01: no auto-rotation under

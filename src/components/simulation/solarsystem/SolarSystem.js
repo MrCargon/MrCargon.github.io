@@ -596,7 +596,11 @@ class SolarSystem {
         const fmt = (n, digits = 0) => Number(n).toLocaleString('en-US', {
             minimumFractionDigits: digits, maximumFractionDigits: digits
         });
-        if (planetName === 'Sun') {
+        // One normalised key for the Sun and the planets alike (Astra F09: 'sun' used to
+        // miss here while getPlanetByName('sun') found it).
+        const key = SolarSystem.normName(planetName);
+        if (!key) return null;
+        if (key === 'sun') {
             return {
                 name: this.planetData.sun.name,
                 description: "The star at the center of our Solar System.",
@@ -606,8 +610,7 @@ class SolarSystem {
             };
         }
 
-        const planet = this.planetData.planets.find(p =>
-            p.name.toLowerCase() === planetName.toLowerCase());
+        const planet = this.planetData.planets.find(p => SolarSystem.normName(p.name) === key);
 
         if (!planet) return null;
 
@@ -630,15 +633,19 @@ class SolarSystem {
         };
     }
     
+    /** Lookup key for a body name: trimmed, lower case; '' for anything not a string. */
+    static normName(name) {
+        return typeof name === 'string' ? name.trim().toLowerCase() : '';
+    }
+
     getPlanetByName(planetName) {
-        if (planetName.toLowerCase() === 'sun') {
-            return this.objects.get('sun');
-        }
-        return this.objects.get(planetName.toLowerCase());
+        return this.objects.get(SolarSystem.normName(planetName));
     }
 
     focusOnPlanet(planetName) {
-        const planetObj = this.objects.get(planetName.toLowerCase());
+        const key = SolarSystem.normName(planetName);
+        const isSun = key === 'sun';
+        const planetObj = this.objects.get(key);
         if (!planetObj || !planetObj.getMesh) return null;
         
         const mesh = planetObj.getMesh();
@@ -646,7 +653,7 @@ class SolarSystem {
         
         // Get planet radius (if available) or use default values
         let planetRadius = 1;
-        if (planetName === 'Sun') {
+        if (isSun) {
             planetRadius = 20;
         } else if (planetObj.data && planetObj.data.radius) {
             planetRadius = planetObj.data.radius;
@@ -656,7 +663,7 @@ class SolarSystem {
         let viewDistance = planetRadius * 5;
         
         // Sun needs a special distance since it's much larger
-        if (planetName === 'Sun') {
+        if (isSun) {
             viewDistance = planetRadius * 4;
         }
         

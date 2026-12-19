@@ -50,8 +50,38 @@ PATTERN = re.compile(r"const CACHE_NAME = '([^']+)';")
 PREFIX = "mrcargon-hub-"
 
 
+def _git_files():
+    """Files git would commit: tracked plus untracked-but-not-ignored, or None without git.
+
+    The site is what is in the repo. Walking the disk also hashed git-ignored local
+    output (dist/, playwright-report/, scratch/), so the main checkout reported
+    "OUT OF DATE" for a commit that was stamped correctly. Untracked files that are
+    not ignored still count, so a new file is in the stamp before it is committed.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", ROOT, "ls-files", "-z",
+             "--cached", "--others", "--exclude-standard"],
+            capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return sorted({p for p in r.stdout.decode("utf-8", "replace").split("\0") if p})
+
+
 def assets():
     out = []
+    rels = _git_files()
+    if rels is not None:
+        for rel in rels:
+            parts = rel.split("/")
+            if any(d in SKIP_DIRS for d in parts[:-1]) or not parts[-1].lower().endswith(EXT):
+                continue
+            full = os.path.join(ROOT, *parts)
+            if os.path.isfile(full):          # still in the index but deleted on disk
+                out.append(full)
+        return sorted(out)
+    # No git (e.g. a plain copy of the site): walk the disk as before.
     for base, dirs, files in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for f in sorted(files):

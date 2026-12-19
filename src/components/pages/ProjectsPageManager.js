@@ -385,6 +385,10 @@ class ProjectsPageManager {
         this.launchExternalGame(gameType);
         const url = this.gameAssets[gameType].url;
         const frame = this.gameContent.querySelector('iframe');
+        // Escape inside the game frame closes it, as in PageManager's launcher (A04).
+        this.unbindFrameKeys = ProjectsPageManager.bindFrameEscape(frame, () => {
+            if (this.activeGame === gameType) this.closeGame();
+        });
         this.gameWatchCancel = ProjectsPageManager.watchGameFrame(frame, url,
             () => console.log(`✅ ${gameType} game launched successfully`),
             (reason) => {
@@ -395,10 +399,12 @@ class ProjectsPageManager {
             });
     }
 
-    /** Stop the current game frame's load check, if any (F05). */
+    /** Stop the current game frame's load check and its in-frame keys, if any (F05, A04). */
     cancelGameWatch() {
         if (typeof this.gameWatchCancel === 'function') this.gameWatchCancel();
         this.gameWatchCancel = null;
+        if (typeof this.unbindFrameKeys === 'function') this.unbindFrameKeys();
+        this.unbindFrameKeys = null;
     }
 
     /**
@@ -907,7 +913,7 @@ class ProjectsPageManager {
                 return;
             }
             
-            this.showProjectInfo(projectId);
+            this.showProjectInfo(projectId, viewBtn);
         }, this.eventOptions);
         
         console.log('📋 View Details buttons ready');
@@ -957,7 +963,7 @@ class ProjectsPageManager {
      * Show project info modal - Golden Rules compliant
      * Rule compliance: Function under 60 lines, simple control flow
      */
-    showProjectInfo(projectId) {
+    showProjectInfo(projectId, opener = null) {
         // GOLDEN RULE 5: Parameter validation
         if (!this.c_assert(typeof projectId === 'string' && projectId.length > 0)) {
             console.error('❌ Invalid project ID');
@@ -986,6 +992,17 @@ class ProjectsPageManager {
         // Disable body scroll
         document.body.classList.add('project-modal-open');
         document.body.style.overflow = 'hidden';
+
+        // Named by the project's own title, not the generic "Project Details" header;
+        // focus stays inside until it closes, then goes back to the button that opened
+        // it (the game modal's shared trap; Astra bundle 5).
+        if (document.getElementById('project-info-name')) {
+            this.projectInfoModal.setAttribute('aria-labelledby', 'project-info-name');
+        }
+        if (this.releaseInfoFocus) this.releaseInfoFocus();
+        const card = document.getElementById(projectId);
+        this.releaseInfoFocus = ProjectsPageManager.trapFocus(this.projectInfoModal,
+            [opener, card && card.querySelector('.view-details-btn'), card].filter(Boolean));
         
         console.log('📋 Project info modal shown:', projectId);
         return true;
@@ -999,6 +1016,13 @@ class ProjectsPageManager {
         
         // Hide modal with CSS class system
         this.projectInfoModal.classList.remove('active');
+
+        // Focus back to the opener (skipped by the trap itself when another modal, e.g.
+        // the game this modal's Play button opened, is now on top).
+        if (this.releaseInfoFocus) {
+            this.releaseInfoFocus();
+            this.releaseInfoFocus = null;
+        }
         
         // Re-enable body scroll
         document.body.classList.remove('project-modal-open');
@@ -1082,7 +1106,7 @@ class ProjectsPageManager {
                     <img src="${image}" alt="${title}">
                 </div>
                 <div class="modal-project-info">
-                    <h2 class="modal-project-title">${title}</h2>
+                    <h2 class="modal-project-title" id="project-info-name">${title}</h2>
                     <div class="modal-project-meta">
                         <span class="modal-project-type">${type}</span>
                         <span class="modal-project-date">${date}</span>
@@ -1133,10 +1157,13 @@ class ProjectsPageManager {
                 </button>`);
         }
         if (links.code) {
+            // A real link, opened by the click itself (Astra F07): the old button opened
+            // the tab from a 600 ms timer, so clicking and then leaving the page still
+            // opened it later, and popup blockers could stop a delayed window.open.
             buttons.push(`
-                <button class="modal-action-btn secondary" data-action="view-code" data-project="${projectId}">
+                <a class="modal-action-btn secondary" data-link="view-code" href="${links.code}" target="_blank" rel="noopener noreferrer">
                     <span>🔗</span> View Code
-                </button>`);
+                </a>`);
         }
         if (!links.code && !links.demo && !hasGame) {
             buttons.push('<p class="modal-project-note">Source code is private while this project is in development.</p>');
@@ -1194,9 +1221,6 @@ class ProjectsPageManager {
                 break;
             case 'live-demo':
                 this.handleLiveDemoAction(project, button);
-                break;
-            case 'view-code':
-                this.handleViewCodeAction(project, button);
                 break;
             default:
                 console.warn('⚠️ Unknown action:', action);
@@ -1258,35 +1282,6 @@ class ProjectsPageManager {
         }
 
         console.log('🌐 Live demo action triggered:', project);
-    }
-    
-    /**
-     * Handle view code action - Golden Rules compliant
-     */
-    handleViewCodeAction(project, button) {
-        // GOLDEN RULE 5: Assertions for validation
-        if (!this.c_assert(typeof project === 'string')) {
-            this.setButtonLoading(button, false);
-            this.showUserFeedback('Code repository not available', 'error');
-            return;
-        }
-        
-        const repoUrl = (this.projectLinks[project] || {}).code;
-        if (!repoUrl) {
-            this.setButtonLoading(button, false);
-            this.showUserFeedback('Source code is private for this project', 'info');
-            return;
-        }
-
-        setTimeout(() => {
-            this.setButtonLoading(button, false);
-            
-            // Open GitHub repository in new window
-            window.open(repoUrl, '_blank', 'noopener,noreferrer');
-            this.showUserFeedback('GitHub repository opened in new tab', 'success');
-        }, 600);
-        
-        console.log('🔗 View code action triggered:', project, 'URL:', repoUrl);
     }
     
     /**
@@ -1400,6 +1395,11 @@ class ProjectsPageManager {
             this.pendingLaunchTimer = null;
         }
         this.cancelGameWatch();
+        // The details modal goes with the page: drop its focus trap's listeners.
+        if (this.releaseInfoFocus) {
+            this.releaseInfoFocus();
+            this.releaseInfoFocus = null;
+        }
         if (this.gameHideTimer) {
             clearTimeout(this.gameHideTimer);
             this.gameHideTimer = null;
@@ -1523,6 +1523,7 @@ class ProjectsPageManager {
      */
     static trapFocus(container, returnTargets = []) {
         if (!container) return () => {};
+        const { onTop, pop } = ProjectsPageManager._stackTrap();
         const SELECTOR = 'a[href], button, iframe, input, select, textarea, [tabindex]';
         const usable = (el) => {
             if (!el || !el.isConnected || el.getClientRects().length === 0) return false;
@@ -1541,7 +1542,7 @@ class ProjectsPageManager {
             return focusTo(container);
         };
         const onKey = (e) => {
-            if (e.key !== 'Tab') return;
+            if (e.key !== 'Tab' || !onTop()) return;
             const list = focusables();
             const active = document.activeElement;
             if (list.length === 0) { e.preventDefault(); focusTo(container); return; }
@@ -1551,7 +1552,7 @@ class ProjectsPageManager {
             else if (e.shiftKey && active === first) { e.preventDefault(); if (!focusTo(last)) focusTo(container); }
             else if (!e.shiftKey && active === last) { e.preventDefault(); if (!focusTo(first)) focusTo(container); }
         };
-        const onFocusIn = (e) => { if (!container.contains(e.target)) focusStart(); };
+        const onFocusIn = (e) => { if (onTop() && !container.contains(e.target)) focusStart(); };
         document.addEventListener('keydown', onKey, true);
         document.addEventListener('focusin', onFocusIn, true);
         // The modal's controls may still be visibility:hidden for a moment while its
@@ -1562,12 +1563,8 @@ class ProjectsPageManager {
         focusStart();
         let tries = 0;
         const startTimer = setInterval(() => {
-            tries++;
-            if (released || tries > 10 || onControl()) {
-                clearInterval(startTimer);
-                return;
-            }
-            focusStart();
+            if (released || ++tries > 10 || onControl() || !onTop()) clearInterval(startTimer);
+            else focusStart();
         }, 60);
         return () => {
             if (released) return;
@@ -1575,6 +1572,7 @@ class ProjectsPageManager {
             clearInterval(startTimer);
             document.removeEventListener('keydown', onKey, true);
             document.removeEventListener('focusin', onFocusIn, true);
+            if (!pop()) return; // a modal still open above this one keeps focus
             for (const el of returnTargets) {
                 if (container.contains(el) || !usable(el) || typeof el.focus !== 'function') continue;
                 if (focusTo(el)) return;
@@ -1584,6 +1582,58 @@ class ProjectsPageManager {
                 if (el && el.isConnected && !container.contains(el) && focusTo(el)) return;
             }
         };
+    }
+
+    /**
+     * Key presses inside a game frame never reach the page, so Escape stopped closing
+     * the game once the visitor clicked into it. On the live site the games share this
+     * origin, so listen inside the frame too, from each load of its document. A
+     * cross-origin frame throws on access and relies on the visible Close button.
+     * Shared by both launchers (Astra A04). Returns unbind(), called on close/retry.
+     */
+    static bindFrameEscape(frame, onEscape) {
+        if (!frame || typeof onEscape !== 'function') return () => {};
+        let doc = null;
+        const onKey = (e) => {
+            if (e.key !== 'Escape') return;
+            e.preventDefault();
+            onEscape(e);
+        };
+        const attach = () => {
+            if (doc) doc.removeEventListener('keydown', onKey);
+            doc = null;
+            try {
+                doc = frame.contentWindow.document;
+                doc.addEventListener('keydown', onKey);
+            } catch {
+                doc = null; // cross-origin: no access, by design
+            }
+        };
+        frame.addEventListener('load', attach);
+        return () => {
+            frame.removeEventListener('load', attach);
+            if (doc) { try { doc.removeEventListener('keydown', onKey); } catch { /* frame gone */ } }
+            doc = null;
+        };
+    }
+
+    /**
+     * Focus traps stack (the details modal, then the game its Play button opens): only
+     * the newest acts, so two traps never pull focus back and forth. pop() removes this
+     * trap and says whether it was the newest (only then may it move focus back).
+     */
+    static _stackTrap() {
+        const stack = ProjectsPageManager._focusTraps || (ProjectsPageManager._focusTraps = []);
+        const token = {};
+        stack.push(token);
+        const onTop = () => stack[stack.length - 1] === token;
+        const pop = () => {
+            const top = onTop();
+            const i = stack.indexOf(token);
+            if (i !== -1) stack.splice(i, 1);
+            return top;
+        };
+        return { onTop, pop };
     }
 
     /** Where focus goes when a game closes: the opener, else that game's card buttons. */

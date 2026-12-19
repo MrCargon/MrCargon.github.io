@@ -47,6 +47,14 @@ const num = s => Number(String(s).replace(/,/g, '').match(/[\d.]+/)[0]);
     }
     const sun = ss.getPlanetInfo('Sun');
     ok(within(num(sun.diameter), 1391400, 0.001), `Sun diameter ${sun.diameter}`);
+    // Astra F09: the Sun matches in any case, like the planets (and like getPlanetByName).
+    for (const n of ['sun', 'SUN', ' Sun ']) {
+        const s = ss.getPlanetInfo(n);
+        ok(!!s && s.name === sun.name && s.diameter === sun.diameter, `getPlanetInfo(${JSON.stringify(n)}) is the Sun`);
+    }
+    ok(ss.getPlanetInfo('earth') && ss.getPlanetInfo('earth').name === 'Earth', 'getPlanetInfo("earth") is Earth');
+    ok(ss.getPlanetInfo('Pluto-not') === null && ss.getPlanetInfo('') === null && ss.getPlanetInfo(null) === null,
+        'unknown, empty and null names give null (no throw)');
 
     // Control: the old bug. Scaling every render parameter must not change any fact.
     const before = JSON.stringify(Object.keys(NASA).map(n => ss.getPlanetInfo(n)));

@@ -945,8 +945,11 @@ document.addEventListener('DOMContentLoaded', () => { startApp(); });
 // FIRST_PAGE_WAIT_MS: how long the loading screen waits for PageManager's first page once
 // the managers are in. The scene is not waited for at all (Astra bundle 4, F01): it is
 // attached to the page when it is ready.
-// MAX_MS: hard stop from DOMContentLoaded. However startup goes (a stalled fetch, a
-// throw, a missing script), the content is revealed and the overlay removed by then.
+// MAX_MS: hard stop. However startup goes (a stalled fetch, a throw, a missing script),
+// the content is revealed and the overlay removed by then. The clock is started by
+// src/startup-guard.js at the top of index.html (from navigation start), because a stalled
+// deferred script holds back DOMContentLoaded and this file never runs (Astra bundle 5);
+// without the guard it counts from DOMContentLoaded as before.
 const STARTUP_FIRST_PAGE_WAIT_MS = 10000;
 const STARTUP_MAX_MS = 15000;
 
@@ -1031,7 +1034,10 @@ async function loadShellComponents(startTime) {
  */
 async function startApp() {
     const startTime = performance.now();
-    const deadline = startTime + STARTUP_MAX_MS;
+    const guard = window.__startupHardStop;
+    const deadline = (guard && typeof guard.deadline === 'number')
+        ? Math.min(guard.deadline, startTime + STARTUP_MAX_MS)
+        : startTime + STARTUP_MAX_MS;
     let finished = false;
     const finish = (errorMessage) => {
         if (finished) return;
@@ -1058,7 +1064,7 @@ async function startApp() {
             revealContent();
         }
         if (showing) removeLoadingOverlayNow();
-    }, STARTUP_MAX_MS);
+    }, Math.max(0, deadline - performance.now()));
 
     try {
         // Optional extras: a missing LoadingScreen or ComponentLoader must not stop startup.

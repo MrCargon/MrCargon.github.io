@@ -289,6 +289,7 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: var(--spacing-sm);
+    margin: 0;              /* a <dl> now (A06): no default list margins */
 }
 
 .planet-details {
@@ -344,7 +345,7 @@
     border-color: var(--border-color);
 }
 
-.stat-card label {
+.stat-card .stat-label {
     color: var(--secondary-color);
     display: block;
     margin-bottom: var(--spacing-xs);
@@ -355,6 +356,7 @@
 .stat-value {
     font-size: 1rem;
     color: var(--text-color);
+    margin: 0;              /* a <dd> now (A06): no default indent */
 }
 
 /* Camera Controls - Enhanced and more visible */
@@ -1309,7 +1311,7 @@ body.scene-shapes .action-btn[data-action="reset"] {
     border-color: var(--border-color, rgba(255, 165, 0, 0.2));
 }
 
-.stat-card label {
+.stat-card .stat-label {
     color: var(--secondary-color, #FF8C00);
     margin-bottom: var(--spacing-xs, 0.25rem);
 }

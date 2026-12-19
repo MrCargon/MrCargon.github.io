@@ -117,14 +117,15 @@ test('every project modal opens its own code link (and no wrong ones)', async ({
     for (const [id, want] of Object.entries(EXPECTED)) {
         await openDetails(page, id);
         const modal = page.locator('#project-info-content');
-        await expect(modal.locator('[data-action="view-code"]')).toHaveCount(want.code ? 1 : 0);
+        await expect(modal.locator('[data-link="view-code"]')).toHaveCount(want.code ? 1 : 0);
         await expect(modal.locator('[data-action="live-demo"]')).toHaveCount(want.demo ? 1 : 0);
         await expect(modal.locator(`[data-action="play-game"]`)).toHaveCount(want.play ? 1 : 0);
         if (want.play) await expect(modal.locator(`[data-modal-game="${want.play}"]`)).toHaveCount(1);
         if (want.code) {
-            await page.evaluate(() => { window.__opened = []; });
-            await modal.locator('[data-action="view-code"]').click();
-            await expect.poll(() => page.evaluate(() => window.__opened.slice()), { message: id }).toEqual([want.code]);
+            // A plain link since Astra bundle 5 (F07): its own href, opened by the click.
+            const a = modal.locator('[data-link="view-code"]');
+            expect(await a.evaluate((el) => [el.tagName, el.href, el.target, el.rel]), id)
+                .toEqual(['A', want.code, '_blank', 'noopener noreferrer']);
         } else {
             await expect(modal.locator('.modal-project-note')).toBeVisible();
         }

@@ -37,6 +37,11 @@
              Was "MrCargo" — a typo for the name on the domain, the GitHub handle and
              every page of the site. -->
         <title>MrCargon - Portfolio</title>
+        <!-- The loading screen's 15 s hard stop. First script on the page and `async`, so
+             it runs without waiting for (or holding up) the deferred scripts below: one
+             stalled deferred script holds back DOMContentLoaded, where main.js's own clock
+             starts, and the overlay used to stay up forever. A file, not inline (CSP). -->
+        <script src="src/startup-guard.js" async></script>
 
         <!-- Link previews (Discord, social apps, chat clients). -->
         <meta property="og:type" content="website">

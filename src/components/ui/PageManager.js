@@ -1700,16 +1700,20 @@ class PageManager {
             rightBtn.style.pointerEvents = atEnd ? 'none' : 'auto';
         };
 
-        // Scroll handlers with bounds checking
+        // Scroll handlers with bounds checking. Instant under reduced motion (Astra
+        // A05): an explicit 'smooth' here overrides the CSS scroll-behavior: auto.
+        // Read per click, so a change of the setting applies at once.
+        const behavior = () => (window.matchMedia
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'auto' : 'smooth';
         this._boundHandlers.scrollLeftHandler = () => {
             const newScroll = Math.max(planetSelector.scrollLeft - scrollAmount, 0);
-            planetSelector.scrollTo({ left: newScroll, behavior: 'smooth' });
+            planetSelector.scrollTo({ left: newScroll, behavior: behavior() });
         };
 
         this._boundHandlers.scrollRightHandler = () => {
             const maxScroll = planetSelector.scrollWidth - planetSelector.clientWidth;
             const newScroll = Math.min(planetSelector.scrollLeft + scrollAmount, maxScroll);
-            planetSelector.scrollTo({ left: newScroll, behavior: 'smooth' });
+            planetSelector.scrollTo({ left: newScroll, behavior: behavior() });
         };
 
         // Store visibility handler for cleanup
@@ -3077,20 +3081,14 @@ class PageManager {
                     </div>
                     <iframe src="${assets.url}" title="${gameType} game" loading="eager" allow="fullscreen; gamepad; accelerometer" style="flex:1 1 auto;width:100%;border:0;display:block;background:#14181f;"></iframe>
                 </div>`;
-            // Key presses inside the game frame never reach this document, so Escape
-            // stopped working once the visitor clicked into the game. On the live site
-            // the games share this origin, so listen inside the frame too; the listener
-            // goes away with the frame's document. Cross-origin frames throw here and
-            // rely on the visible Close button.
+            // Escape inside the (same-origin) game frame closes it too: the shared
+            // helper, also used by the fallback launcher (A04), unbound on close.
             const frame = gameContent.querySelector('iframe');
             if (frame) {
-                frame.addEventListener('load', () => {
-                    try {
-                        frame.contentWindow.document.addEventListener('keydown', this._boundHandlers.gameKeydown);
-                    } catch {
-                        // cross-origin: no access, by design
-                    }
-                });
+                if (this._unbindGameFrameKeys) this._unbindGameFrameKeys();
+                this._unbindGameFrameKeys = window.ProjectsPageManager
+                    ? window.ProjectsPageManager.bindFrameEscape(frame, (e) => this.handleGameKeydown(e))
+                    : null;
                 if (this._cancelGameWatch) this._cancelGameWatch(); // replaced or retried
                 this._cancelGameWatch = this._watchGameFrame(frame, gameType, opener);
             }
@@ -3393,6 +3391,10 @@ class PageManager {
             if (this._cancelGameWatch) {
                 this._cancelGameWatch();
                 this._cancelGameWatch = null;
+            }
+            if (this._unbindGameFrameKeys) {
+                this._unbindGameFrameKeys();
+                this._unbindGameFrameKeys = null;
             }
 
             if (this._releaseGameFocus) {
@@ -3733,6 +3735,8 @@ class PageManager {
         this._pendingSpace = null;
         if (this._cancelGameWatch) this._cancelGameWatch();
         this._cancelGameWatch = null;
+        if (this._unbindGameFrameKeys) this._unbindGameFrameKeys();
+        this._unbindGameFrameKeys = null;
     }
 
     /**

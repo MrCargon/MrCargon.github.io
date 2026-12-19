@@ -97,7 +97,9 @@ test('fallback: modal Play Game launches the game', async ({ page }) => {
     expect(s.iframe, 'game frame present').toBe(true);
 });
 
-test('project modal handlers do not pile up across openings', async ({ page }) => {
+test('project modal handlers do not pile up across openings', async ({ page, context }) => {
+    // View Code is a plain link since Astra bundle 5 (F07): count the tabs it opens.
+    await context.route('https://github.com/**', (r) => r.fulfill({ contentType: 'text/html', body: 'repo' }));
     await openProjects(page);
     await page.evaluate(() => { window.__opens = 0; window.open = () => { window.__opens++; return null; }; });
     for (let i = 0; i < 5; i++) {
@@ -105,9 +107,11 @@ test('project modal handlers do not pile up across openings', async ({ page }) =
         await closeDetails(page);
     }
     await openDetails(page, 'snake-game');
-    await page.click('#project-info-content [data-action="view-code"]');
+    let tabs = 0;
+    context.on('page', () => { tabs++; });
+    await page.click('#project-info-content [data-link="view-code"]');
     await page.waitForTimeout(1200);
-    expect(await page.evaluate(() => window.__opens), 'View Code opens one tab').toBe(1);
+    expect(tabs + await page.evaluate(() => window.__opens), 'View Code opens one tab').toBe(1);
 });
 
 test('fallback: Escape handlers do not pile up, external game close clears state', async ({ page }) => {

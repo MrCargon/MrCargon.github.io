@@ -1396,6 +1396,12 @@
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
+/* View Code is a link (Astra F07): give it the font the <button>s get from the browser,
+   not the page's body font, so it looks the same as before. */
+a.modal-action-btn {
+    font-family: Arial, Helvetica, sans-serif;
+}
+
 .modal-action-btn:hover {
     background: linear-gradient(135deg, 
         #ff9500 0%, 

@@ -1184,6 +1184,13 @@ class SpaceEnvironment {
     }
 
     connectUIControls() {
+        // Bind once per rendered Main page: every render brings fresh buttons, but a scene
+        // that finished after the page was shown (PageManager._adoptLateSpace) may already
+        // have bound these ones from init(). A second bind would make each toggle flip twice.
+        const boundMark = document.getElementById('reset-camera');
+        if (boundMark && boundMark.dataset.seBound === '1') return;
+        if (boundMark) boundMark.dataset.seBound = '1';
+
         // Connect planet buttons - handled by PageManager
         
         // Connect camera controls
@@ -3077,6 +3084,12 @@ class SpaceEnvironment {
             // z-index:200) paints over it → unclickable. Reparent to <body> (root
             // stacking context), lift ABOVE the footer's z-index, and raise it up the
             // screen so it also clears the ~70px footer visually.
+            // Every render of Main brings a fresh button, so drop the one an earlier
+            // visit moved to <body>: it outlives its page, and two elements with this id
+            // were left on screen after Main -> About -> Main.
+            document.querySelectorAll('body > #explore-enter-btn').forEach((old) => {
+                if (old !== btn) old.remove();
+            });
             if (btn.parentElement !== document.body) document.body.appendChild(btn);
             btn.style.zIndex = '300';
             btn.style.bottom = '96px';

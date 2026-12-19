@@ -281,19 +281,13 @@ class ProjectsPageManager {
  // CRITICAL: Check if PageManager already handled game buttons
         if (window.pageManager && typeof window.pageManager.setupEnhancedGameLoading === 'function') {
             console.log('🎮 Game system: PageManager detected, skipping duplicate handlers');
-            
- // Only setup close buttons (PageManager doesn't handle these)
-            document.addEventListener('click', (e) => {
-                const closeBtn = e.target.closest('[data-action="close-game"]');
-                if (!closeBtn) return;
-                
-                e.preventDefault();
-                this.closeGame();
-            }, this.eventOptions);
-            
-            console.log('🎮 Game system: Close handlers only (no duplicates)');
+            // PageManager launches AND closes games (its showGameModal binds the close
+            // button and Escape). A close handler here as well re-ran closeGame(), whose
+            // delayed hide then erased the next game opened within 300 ms.
+            this.pageManagerLaunchesGames = true;
             return;
         }
+        this.pageManagerLaunchesGames = false;
         
  // FALLBACK: Setup game launch buttons only if PageManager isn't handling them
         document.addEventListener('click', (e) => {
@@ -406,7 +400,13 @@ class ProjectsPageManager {
      */
     showGameModal() {
         if (!this.gameContainer || !this.gameContent) return;
-        
+
+        // A close that is still animating must not hide this new game when it ends.
+        if (this.gameHideTimer) {
+            clearTimeout(this.gameHideTimer);
+            this.gameHideTimer = null;
+        }
+
         console.log('🎮 Showing game modal');
         
  // CRITICAL: Reset display first (in case it was set to none)
@@ -442,17 +442,24 @@ class ProjectsPageManager {
             }
 
             this.gameInstances.delete(this.activeGame);
-            this.activeGame = null;
         }
-        
+        // Cleared for every game: external (iframe) games never enter gameInstances,
+        // and leaving this set blocked relaunching the same game.
+        this.activeGame = null;
+
  // CRITICAL: Use CSS class system for proper closing
         if (this.gameContainer) {
-            this.gameContainer.classList.remove('active');
-            
- // Wait for animation to complete before hiding
-            setTimeout(() => {
-                this.gameContainer.style.display = 'none';
-                this.gameContent.innerHTML = '';
+            const container = this.gameContainer;
+            const content = this.gameContent;
+            container.classList.remove('active');
+
+ // Wait for animation to complete before hiding. Tracked so a reopen or cleanup
+ // can cancel it; local refs because cleanup() nulls the fields.
+            if (this.gameHideTimer) clearTimeout(this.gameHideTimer);
+            this.gameHideTimer = setTimeout(() => {
+                this.gameHideTimer = null;
+                container.style.display = 'none';
+                if (content) content.innerHTML = '';
                 console.log('✅ Game modal hidden');
             }, 300);
         }
@@ -526,8 +533,12 @@ class ProjectsPageManager {
      * Setup game keyboard controls
      */
     setupGameControls() {
+        // Once per manager: this runs on every launch, and each call used to add
+        // another document listener, so one Escape closed the game N times.
+        if (this.gameKeysBound) return;
+        this.gameKeysBound = true;
         const keyHandler = (e) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && this.activeGame) {
                 this.closeGame();
             }
         };
@@ -1060,15 +1071,20 @@ class ProjectsPageManager {
      * Setup modal action button handlers - Golden Rules compliant
      * Enhanced to handle all action button types with user feedback
      */
-    setupModalActionButtons(hasGame, gameType) {
+    setupModalActionButtons(hasGame, _gameType) {
+        // Once per manager: this runs on every modal opening, and each call used to add
+        // another document listener (one View Code click opened N tabs). The game id is
+        // read from the clicked button, not from this first opening's closure.
+        if (this.modalActionsBound) return;
+        this.modalActionsBound = true;
         // COMPREHENSIVE: Setup handlers for all modal action buttons
         document.addEventListener('click', (e) => {
             const actionBtn = e.target.closest('[data-action]');
             if (!actionBtn || !this.projectInfoModal?.classList.contains('active')) return;
-            
+
             e.preventDefault();
             const action = actionBtn.getAttribute('data-action');
-            const project = actionBtn.getAttribute('data-project') || gameType;
+            const project = actionBtn.getAttribute('data-project') || actionBtn.getAttribute('data-modal-game');
             
             this.handleModalAction(action, project, actionBtn);
         }, this.eventOptions);
@@ -1087,9 +1103,13 @@ class ProjectsPageManager {
             return false;
         }
         
-        // Show loading state
-        this.setButtonLoading(button, true);
-        
+        // Show loading state. Not for play-game: launchGame() owns that button's
+        // loading state and refuses a disabled button, so disabling it here meant the
+        // game never launched.
+        if (action !== 'play-game') {
+            this.setButtonLoading(button, true);
+        }
+
         // GOLDEN RULE 1: Simple control flow with switch statement
         switch (action) {
             case 'play-game':
@@ -1117,9 +1137,18 @@ class ProjectsPageManager {
     handlePlayGameAction(gameType, button) {
         // Close modal first
         this.closeProjectInfo();
-        
-        // Launch game after modal animation completes
-        setTimeout(() => {
+
+        // PageManager's own [data-modal-game] click handler has already launched it;
+        // launching here too would open a second copy.
+        if (this.pageManagerLaunchesGames) {
+            return;
+        }
+
+        // Launch game after modal animation completes. Tracked so cleanup()
+        // (navigation) can cancel it before it opens a game on another page.
+        if (this.pendingLaunchTimer) clearTimeout(this.pendingLaunchTimer);
+        this.pendingLaunchTimer = setTimeout(() => {
+            this.pendingLaunchTimer = null;
             this.launchGame(gameType, button);
         }, 300);
         
@@ -1304,7 +1333,20 @@ class ProjectsPageManager {
         if (this.activeGame) {
             this.closeGame();
         }
-        
+
+ // Cancel pending timers: a queued launch must not open a game after navigation,
+ // and the hide is done now, before the references below are nulled.
+        if (this.pendingLaunchTimer) {
+            clearTimeout(this.pendingLaunchTimer);
+            this.pendingLaunchTimer = null;
+        }
+        if (this.gameHideTimer) {
+            clearTimeout(this.gameHideTimer);
+            this.gameHideTimer = null;
+            if (this.gameContainer) this.gameContainer.style.display = 'none';
+            if (this.gameContent) this.gameContent.innerHTML = '';
+        }
+
  // Cleanup all game instances
         this.gameInstances.forEach(game => {
             if (game && typeof game.cleanup === 'function') {

@@ -1326,6 +1326,9 @@ class PageManager {
     }
     
     async cleanupMainPage() {
+        // Main's own element listeners (arrows, resize, time toggle) end with the page.
+        if (this._scrollIndicatorsAC) { this._scrollIndicatorsAC.abort(); this._scrollIndicatorsAC = null; }
+        if (this._timeToggleAC) { this._timeToggleAC.abort(); this._timeToggleAC = null; }
         if (window.spaceEnvironment) {
             // Don't stop rendering - just switch to background mode
             window.spaceEnvironment.setBackgroundMode(true);
@@ -1574,10 +1577,12 @@ class PageManager {
             return false;
         }
 
-        // Singleton pattern
-        if (this._singletonSetup.scrollIndicators) {
-            return true;
-        }
+        // Bind on EVERY Main mount: renderPageContent() replaces these elements, and a
+        // one-time guard left the new arrows with no handler on a second visit. The
+        // controller drops the previous mount's listeners (incl. window resize).
+        if (this._scrollIndicatorsAC) this._scrollIndicatorsAC.abort();
+        this._scrollIndicatorsAC = new AbortController();
+        const listenOpts = { signal: this._scrollIndicatorsAC.signal };
 
         // Calculate scroll amount based on planet button width (not magic number)
         const firstPlanet = planetSelector.querySelector('.planet-btn');
@@ -1613,10 +1618,10 @@ class PageManager {
         this._boundHandlers.updateArrowVisibility = updateArrowVisibility;
 
         // Attach event listeners
-        leftBtn.addEventListener('click', this._boundHandlers.scrollLeftHandler);
-        rightBtn.addEventListener('click', this._boundHandlers.scrollRightHandler);
-        planetSelector.addEventListener('scroll', this._boundHandlers.updateArrowVisibility);
-        window.addEventListener('resize', this._boundHandlers.updateArrowVisibility);
+        leftBtn.addEventListener('click', this._boundHandlers.scrollLeftHandler, listenOpts);
+        rightBtn.addEventListener('click', this._boundHandlers.scrollRightHandler, listenOpts);
+        planetSelector.addEventListener('scroll', this._boundHandlers.updateArrowVisibility, listenOpts);
+        window.addEventListener('resize', this._boundHandlers.updateArrowVisibility, listenOpts);
 
         // Set initial arrow state
         updateArrowVisibility();
@@ -1642,10 +1647,10 @@ class PageManager {
             return false;
         }
 
-        // Singleton pattern
-        if (this._singletonSetup.cameraControls) {
-            return true;
-        }
+        // Bind on every Main mount, like setupScrollIndicators: the button is replaced
+        // with the page, so a one-time guard left the new one without its handler.
+        if (this._timeToggleAC) this._timeToggleAC.abort();
+        this._timeToggleAC = new AbortController();
 
         // Note: 5 main camera buttons (reset, rotation, orbit, orbit-mode, follow)
         // are handled by SpaceEnvironment.connectUIControls() with proper visual feedback.
@@ -1656,11 +1661,12 @@ class PageManager {
             this._boundHandlers.cameraControlHandler = () => {
                 this.toggleTimeControls();
             };
-            timeControlsBtn.addEventListener('click', this._boundHandlers.cameraControlHandler);
+            timeControlsBtn.addEventListener('click', this._boundHandlers.cameraControlHandler,
+                { signal: this._timeToggleAC.signal });
         }
 
         this._singletonSetup.cameraControls = true;
-        return true;
+        return Boolean(timeControlsBtn);
     }
 
     /**
@@ -2973,6 +2979,21 @@ class PageManager {
                     </div>
                     <iframe src="${assets.url}" title="${gameType} game" loading="eager" allow="fullscreen; gamepad; accelerometer" style="flex:1 1 auto;width:100%;border:0;display:block;background:#14181f;"></iframe>
                 </div>`;
+            // Key presses inside the game frame never reach this document, so Escape
+            // stopped working once the visitor clicked into the game. On the live site
+            // the games share this origin, so listen inside the frame too; the listener
+            // goes away with the frame's document. Cross-origin frames throw here and
+            // rely on the visible Close button.
+            const frame = gameContent.querySelector('iframe');
+            if (frame) {
+                frame.addEventListener('load', () => {
+                    try {
+                        frame.contentWindow.document.addEventListener('keydown', this._boundHandlers.gameKeydown);
+                    } catch {
+                        // cross-origin: no access, by design
+                    }
+                });
+            }
             this.activeGame = gameType;
             this.showGameModal(gameContainer);
             return true;
@@ -3120,7 +3141,15 @@ class PageManager {
         
         try {
             // Showing game modal
-            
+
+            // A previous close that is still animating must not hide and empty this
+            // new game when its 300 ms timer fires.
+            if (this._gameHideTimer) {
+                clearTimeout(this._gameHideTimer);
+                this.activeTimeouts.delete(this._gameHideTimer);
+                this._gameHideTimer = null;
+            }
+
             // Reset display and add active class
             gameContainer.style.display = 'flex';
             gameContainer.classList.add('active');
@@ -3153,23 +3182,36 @@ class PageManager {
             return false;
         }
         
-        const closeBtn = gameContainer.querySelector('[data-action="close-game"]');
+        // Add escape key handler first, so it exists even if the close button is
+        // missing (remove any existing first - this function can run again before a
+        // close event fires, e.g. re-opening a game; repeated calls used to stack
+        // duplicate document-level listeners and Escape fired handleGameClose N times)
+        document.removeEventListener('keydown', this._boundHandlers.gameKeydown);
+        document.addEventListener('keydown', this._boundHandlers.gameKeydown);
+
+        // A game must always have a visible way out: Escape alone fails once focus is
+        // inside a cross-origin game iframe, and touch screens have no Escape at all.
+        let closeBtn = gameContainer.querySelector('[data-action="close-game"]');
         if (!closeBtn) {
-            console.warn('Close button not found in game container');
-            return false;
+            console.warn('Close button not found in game container - adding one');
+            closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'project-btn';
+            closeBtn.dataset.action = 'close-game';
+            closeBtn.setAttribute('aria-label', 'Close game');
+            closeBtn.textContent = '✕ Close';
+            const slot = gameContainer.querySelector('.header-controls');
+            if (slot) {
+                slot.appendChild(closeBtn);
+            } else {
+                closeBtn.style.cssText = 'position:fixed;top:.5rem;right:.5rem;z-index:2147483647;';
+                gameContainer.prepend(closeBtn);
+            }
         }
-        
+
         // Add click handler (remove any existing first)
         closeBtn.removeEventListener('click', this._boundHandlers.gameClose);
         closeBtn.addEventListener('click', this._boundHandlers.gameClose);
-
-        // Add escape key handler (remove any existing first - this function
-        // can run again before a close event fires, e.g. re-opening a game;
-        // unlike closeBtn above, this one was missing the idempotent
-        // removeEventListener, so repeated calls stacked duplicate
-        // document-level listeners and Escape fired handleGameClose N times)
-        document.removeEventListener('keydown', this._boundHandlers.gameKeydown);
-        document.addEventListener('keydown', this._boundHandlers.gameKeydown);
 
         return true;
     }
@@ -3210,8 +3252,9 @@ class PageManager {
             if (gameContainer) {
                 gameContainer.classList.remove('active');
 
-                // Wait for animation then hide
-                this.trackedTimeout(() => {
+                // Wait for animation then hide (kept so showGameModal can cancel it)
+                this._gameHideTimer = this.trackedTimeout(() => {
+                    this._gameHideTimer = null;
                     gameContainer.style.display = 'none';
                     if (gameContent) {
                         gameContent.innerHTML = '';

@@ -41,7 +41,23 @@ class ProjectsPageManager {
             }
         };
         this.loadedAssets = new Set();
-        
+
+ // Modal Live Demo / View Code links, keyed by the project card's id (the modal used
+ // to send the game id or the word "demo", so most buttons fell through to the
+ // general repo). A missing key means no button: Unknown Underworld's source is
+ // private and it has no public build. A demo starting with '#' is a page of this
+ // site and opens in place.
+        const REPO = 'https://github.com/MrCargon/MrCargon.github.io';
+        this.projectLinks = {
+            'barista-game': { code: 'https://github.com/MrCargon/game-barista' },
+            'snake-game': { code: 'https://github.com/MrCargon/game-snake' },
+            'tictactoe-game': { code: 'https://github.com/MrCargon/game-tictactoe' },
+            'portfolio-site': { code: REPO, demo: '#main' },
+            'solar-system': { code: `${REPO}/tree/main/src/components/simulation`, demo: '#main' },
+            'unknown-underworld': {},
+            'life-sim': { code: `${REPO}/blob/main/src/components/pages/LifePage.js`, demo: '#life' }
+        };
+
  // Modern event handling
         this.abortController = new AbortController();
         this.eventOptions = { signal: this.abortController.signal };
@@ -331,13 +347,17 @@ class ProjectsPageManager {
         try {
             console.log(`🎮 Launching ${gameType} game`);
 
- // All games are external multi-repo spokes - build the iframe frame
-            this.launchExternalGame(gameType);
+ // All games are external multi-repo spokes - build the iframe frame. Success is
+ // logged only once the frame has really loaded (startGameFrame).
+            this.startGameFrame(gameType);
 
  // Setup controls
             this.setupGameControls();
 
-            console.log(`✅ ${gameType} game launched successfully`);
+ // Keyboard focus stays in the game modal until it closes, then returns.
+            if (this.releaseGameFocus) this.releaseGameFocus();
+            this.releaseGameFocus = ProjectsPageManager.trapFocus(
+                this.gameContainer, ProjectsPageManager.gameReturnTargets(button, gameType));
             
         } catch (error) {
             console.error(`❌ Failed to launch ${gameType}:`, error);
@@ -351,6 +371,24 @@ class ProjectsPageManager {
         }
     }
     
+    /**
+     * Build the game frame and watch it: log success after a real load, or show the
+     * visitor a friendly error with a retry.
+     */
+    startGameFrame(gameType) {
+        this.launchExternalGame(gameType);
+        const url = this.gameAssets[gameType].url;
+        const frame = this.gameContent.querySelector('iframe');
+        ProjectsPageManager.watchGameFrame(frame, url,
+            () => console.log(`✅ ${gameType} game launched successfully`),
+            (reason) => {
+                console.warn(`⚠️ ${gameType} game failed to load (${reason})`);
+                ProjectsPageManager.renderGameLoadError(this.gameContent, url, () => {
+                    if (this.activeGame === gameType) this.startGameFrame(gameType);
+                });
+            });
+    }
+
     /**
      * Enhanced button loading state management
      */
@@ -446,6 +484,11 @@ class ProjectsPageManager {
         // Cleared for every game: external (iframe) games never enter gameInstances,
         // and leaving this set blocked relaunching the same game.
         this.activeGame = null;
+
+        if (this.releaseGameFocus) {
+            this.releaseGameFocus();
+            this.releaseGameFocus = null;
+        }
 
  // CRITICAL: Use CSS class system for proper closing
         if (this.gameContainer) {
@@ -1002,7 +1045,7 @@ class ProjectsPageManager {
         const { title, description, type, date, image, tags, hasGame, gameType } = projectData;
         
         // Generate action buttons based on project type
-        const actionButtons = this.generateActionButtons(hasGame, gameType);
+        const actionButtons = this.generateActionButtons(hasGame, gameType, projectData.id);
         
         // Generate modal HTML
         const modalHTML = `
@@ -1039,32 +1082,38 @@ class ProjectsPageManager {
      * Generate action buttons for modal - Golden Rules compliant
      * Enhanced with proper data attributes for event handling
      */
-    generateActionButtons(hasGame, gameType) {
+    generateActionButtons(hasGame, gameType, projectId) {
         // GOLDEN RULE 5: Parameter validation
         if (!this.c_assert(typeof hasGame === 'boolean')) {
             console.warn('⚠️ Invalid hasGame parameter');
             hasGame = false;
         }
-        
+
+        // Every button carries the PROJECT id (the card's id), which is what
+        // projectLinks is keyed by.
+        const links = this.projectLinks[projectId] || {};
+        const buttons = [];
         if (hasGame && gameType) {
-            return `
+            buttons.push(`
                 <button class="modal-action-btn" data-modal-game="${gameType}" data-action="play-game">
                     <span>🎮</span> Play Game
-                </button>
-                <button class="modal-action-btn secondary" data-action="view-code" data-project="${gameType}">
-                    <span>🔗</span> View Code
-                </button>
-            `;
-        } else {
-            return `
-                <button class="modal-action-btn" data-action="live-demo" data-project="demo">
+                </button>`);
+        } else if (links.demo) {
+            buttons.push(`
+                <button class="modal-action-btn" data-action="live-demo" data-project="${projectId}">
                     <span>🌐</span> Live Demo
-                </button>
-                <button class="modal-action-btn secondary" data-action="view-code" data-project="demo">
-                    <span>🔗</span> View Code
-                </button>
-            `;
+                </button>`);
         }
+        if (links.code) {
+            buttons.push(`
+                <button class="modal-action-btn secondary" data-action="view-code" data-project="${projectId}">
+                    <span>🔗</span> View Code
+                </button>`);
+        }
+        if (!links.code && !links.demo && !hasGame) {
+            buttons.push('<p class="modal-project-note">Source code is private while this project is in development.</p>');
+        }
+        return buttons.join('');
     }
     
     /**
@@ -1166,35 +1215,20 @@ class ProjectsPageManager {
             return;
         }
         
-        // Define demo URLs for different projects
-        const demoUrls = {
-            'barista-game': '#', // Game launches in modal, no separate demo
-            'portfolio-site': window.location.origin, // Current portfolio site
-            'solar-system': '#', // Solar system is part of main page
-            'unknown-underworld': '#' // private repo while in development, no public demo
-        };
-        
-        const demoUrl = demoUrls[project];
-        
-        setTimeout(() => {
-            this.setButtonLoading(button, false);
-            
-            if (demoUrl && demoUrl !== '#') {
-                // Open live demo in new window
-                window.open(demoUrl, '_blank', 'noopener,noreferrer');
-                this.showUserFeedback('Live demo opened in new tab', 'success');
-            } else {
-                // For projects without separate demos, show appropriate message
-                if (project === 'barista-game') {
-                    this.showUserFeedback('Use "Play Game" button to try the interactive game', 'info');
-                } else if (project === 'portfolio-site') {
-                    this.showUserFeedback('You are currently viewing the live demo!', 'info');
-                } else {
-                    this.showUserFeedback('Demo not available - check the code repository', 'info');
-                }
-            }
-        }, 800);
-        
+        const demoUrl = (this.projectLinks[project] || {}).demo;
+        this.setButtonLoading(button, false);
+
+        if (!demoUrl) {
+            this.showUserFeedback('Demo not available - check the code repository', 'info');
+        } else if (demoUrl.startsWith('#')) {
+            // A page of this site: close the modal and let the router take the hash.
+            this.closeProjectInfo();
+            window.location.hash = demoUrl;
+        } else {
+            window.open(demoUrl, '_blank', 'noopener,noreferrer');
+            this.showUserFeedback('Live demo opened in new tab', 'success');
+        }
+
         console.log('🌐 Live demo action triggered:', project);
     }
     
@@ -1209,16 +1243,13 @@ class ProjectsPageManager {
             return;
         }
         
-        // Define GitHub repository URLs for different projects
-        const repoUrls = {
-            'barista-game': 'https://github.com/MrCargon/game-barista',
-            'portfolio-site': 'https://github.com/MrCargon/MrCargon.github.io',
-            'solar-system': 'https://github.com/MrCargon/MrCargon.github.io/tree/main/src/components/simulation',
-            'unknown-underworld': 'https://github.com/MrCargon/MrCargon.github.io' // game repo is private; falls back to this site
-        };
-        
-        const repoUrl = repoUrls[project] || 'https://github.com/MrCargon/MrCargon.github.io';
-        
+        const repoUrl = (this.projectLinks[project] || {}).code;
+        if (!repoUrl) {
+            this.setButtonLoading(button, false);
+            this.showUserFeedback('Source code is private for this project', 'info');
+            return;
+        }
+
         setTimeout(() => {
             this.setButtonLoading(button, false);
             
@@ -1375,6 +1406,130 @@ class ProjectsPageManager {
         this.filtersManager = null;
         
         console.log('✅ ProjectsPageManager cleanup complete');
+    }
+
+    /*
+     * Shared by both game launchers (PageManager's normal path and this class's
+     * fallback), so they behave the same. Static: they hold no manager state.
+     */
+
+    /**
+     * Report whether a game iframe really loaded. An iframe fires 'load' for error pages
+     * too, so 'load' alone proved nothing. Same-origin frames (the live site: games are
+     * mrcargon.github.io/game-*) are checked properly: a failed navigation leaves no
+     * readable document, and a 404 page is caught by a HEAD request (connect-src 'self').
+     * A cross-origin frame (local dev) cannot be read at all, so there 'load' is all we get.
+     * Calls exactly one of onReady() / onFail(reason), and neither if the frame is gone.
+     */
+    static watchGameFrame(frame, url, onReady, onFail, timeoutMs = 20000) {
+        if (!frame || typeof url !== 'string') return false;
+        let settled = false;
+        let timer = null;
+        const finish = (ok, reason) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (!frame.isConnected) return; // closed or replaced meanwhile
+            if (ok) onReady(); else onFail(reason);
+        };
+        timer = setTimeout(() => finish(false, 'timed out'), timeoutMs);
+        frame.addEventListener('load', () => {
+            let target;
+            try { target = new window.URL(url, window.location.href); } catch { finish(false, 'bad URL'); return; }
+            if (target.origin !== window.location.origin) { finish(true); return; }
+            let doc = null;
+            try { doc = frame.contentDocument; } catch { doc = null; }
+            if (!doc) { finish(false, 'error page'); return; }
+            fetch(target.href, { method: 'HEAD', cache: 'no-store' })
+                .then((r) => finish(r.ok, `HTTP ${r.status}`))
+                .catch(() => finish(false, 'network error'));
+        }, { once: true });
+        return true;
+    }
+
+    /** Replace a game frame with a friendly message, a Try again button and a new-tab link. */
+    static renderGameLoadError(gameContent, url, retry) {
+        if (!gameContent) return false;
+        gameContent.innerHTML = `
+            <div class="game-load-error" role="alert" style="display:flex;align-items:center;justify-content:center;height:100%;padding:2rem;text-align:center;color:#fff;background:#14181f;">
+                <div style="max-width:420px;">
+                    <h3 style="margin:0 0 .75rem 0;">This game didn't load</h3>
+                    <p style="opacity:.85;margin:0 0 1.5rem 0;">It may be a network hiccup. Try again, or open the game in its own tab.</p>
+                    <div style="display:flex;gap:.75rem;justify-content:center;flex-wrap:wrap;">
+                        <button type="button" class="project-btn" data-game-retry>Try again</button>
+                        <a class="project-btn secondary" href="${url}" target="_blank" rel="noopener noreferrer">Open in new tab</a>
+                    </div>
+                </div>
+            </div>`;
+        const btn = gameContent.querySelector('[data-game-retry]');
+        if (btn && typeof retry === 'function') btn.addEventListener('click', retry);
+        if (btn) btn.focus();
+        return true;
+    }
+
+    /**
+     * Keep keyboard focus inside an open modal: Tab and Shift+Tab wrap, and focus that
+     * escapes (e.g. tabbing out of the game iframe, whose keys we never see) is pulled
+     * back. Focuses the modal's first control. Returns release(): removes the trap and
+     * puts focus back on the first of `returnTargets` still on screen (the button that
+     * opened the modal, then fallbacks for when that button has gone).
+     */
+    static trapFocus(container, returnTargets = []) {
+        if (!container) return () => {};
+        const SELECTOR = 'a[href], button:not([disabled]), iframe, input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
+        const shown = (el) => el && el.isConnected && el.getClientRects().length > 0;
+        const focusables = () => Array.from(container.querySelectorAll(SELECTOR)).filter(shown);
+        const onKey = (e) => {
+            if (e.key !== 'Tab') return;
+            const list = focusables();
+            if (list.length === 0) { e.preventDefault(); return; }
+            const first = list[0];
+            const last = list[list.length - 1];
+            const active = document.activeElement;
+            if (!container.contains(active)) { e.preventDefault(); first.focus(); }
+            else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+        };
+        const onFocusIn = (e) => {
+            if (container.contains(e.target)) return;
+            const list = focusables();
+            if (list.length) list[0].focus();
+        };
+        document.addEventListener('keydown', onKey, true);
+        document.addEventListener('focusin', onFocusIn, true);
+        // The modal's controls may still be visibility:hidden for a moment while its
+        // open transition starts, and focus() on a hidden element does nothing; so try
+        // now and then a few more times (bounded, ~0.6 s) until focus is inside.
+        let released = false;
+        const focusStart = () => {
+            const start = focusables()[0];
+            if (start) start.focus();
+        };
+        focusStart();
+        let tries = 0;
+        const startTimer = setInterval(() => {
+            tries++;
+            if (released || tries > 10 || container.contains(document.activeElement)) {
+                clearInterval(startTimer);
+                return;
+            }
+            focusStart();
+        }, 60);
+        return () => {
+            if (released) return;
+            released = true;
+            clearInterval(startTimer);
+            document.removeEventListener('keydown', onKey, true);
+            document.removeEventListener('focusin', onFocusIn, true);
+            const back = returnTargets.find((el) => shown(el) && typeof el.focus === 'function');
+            if (back) back.focus();
+        };
+    }
+
+    /** Where focus goes when a game closes: the opener, else that game's card buttons. */
+    static gameReturnTargets(opener, gameType) {
+        const card = document.querySelector(`.project-card [data-game="${gameType}"]`)?.closest('.project-card');
+        return [opener, card?.querySelector('[data-game]'), card?.querySelector('.view-details-btn'), card].filter(Boolean);
     }
 }
 

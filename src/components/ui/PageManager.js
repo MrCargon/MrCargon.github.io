@@ -2980,7 +2980,7 @@ class PageManager {
         // Multi-repo spoke: external games load their deployed build in an iframe
         // (see gameAssets[].external) instead of bundling local source into the hub.
         if (this.gameAssets[gameType].external) {
-            const launched = this.launchExternalGame(gameType);
+            const launched = this.launchExternalGame(gameType, button);
             if (button) {
                 this.trackedTimeout(() => {
                     button.textContent = button.dataset.originalText || '🎮 Play Game';
@@ -3034,7 +3034,7 @@ class PageManager {
      *          affordances. No local source is loaded — this is the multi-repo play path.
      * Rule 4: ≤60 lines | Rule 5: 2+ assertions | Rule 6: Error recovery
      */
-    launchExternalGame(gameType) {
+    launchExternalGame(gameType, opener = null) {
         const assets = this.gameAssets[gameType];
         // Rule 5: validate inputs
         if (!assets || typeof assets.url !== 'string' || assets.url.length === 0) {
@@ -3071,14 +3071,39 @@ class PageManager {
                         // cross-origin: no access, by design
                     }
                 });
+                this._watchGameFrame(frame, gameType, opener);
             }
             this.activeGame = gameType;
             this.showGameModal(gameContainer);
+            // Keyboard focus stays in the game modal until it closes, then goes back to
+            // the button that opened it (shared helper on ProjectsPageManager).
+            if (this._releaseGameFocus) this._releaseGameFocus();
+            this._releaseGameFocus = window.ProjectsPageManager
+                ? window.ProjectsPageManager.trapFocus(gameContainer, window.ProjectsPageManager.gameReturnTargets(opener, gameType))
+                : null;
             return true;
         } catch (error) {
             console.error(`External game launch failed for ${gameType}:`, error);
             return false;
         }
+    }
+
+    /**
+     * Log a game as loaded only after its frame really loaded; on failure show the
+     * visitor a friendly error with a retry (helpers shared with ProjectsPageManager).
+     */
+    _watchGameFrame(frame, gameType, opener) {
+        const PPM = window.ProjectsPageManager;
+        const url = this.gameAssets[gameType].url;
+        if (!PPM) return false;
+        return PPM.watchGameFrame(frame, url,
+            () => console.log(`✅ ${gameType} game loaded`),
+            (reason) => {
+                console.warn(`⚠️ ${gameType} game failed to load (${reason})`);
+                PPM.renderGameLoadError(document.getElementById('game-content'), url, () => {
+                    if (this.activeGame === gameType) this.launchExternalGame(gameType, opener);
+                });
+            });
     }
 
     /**
@@ -3341,6 +3366,11 @@ class PageManager {
             }
 
             this.activeGame = null;
+
+            if (this._releaseGameFocus) {
+                this._releaseGameFocus();
+                this._releaseGameFocus = null;
+            }
 
             // Restore body scroll
             document.body.style.overflow = '';

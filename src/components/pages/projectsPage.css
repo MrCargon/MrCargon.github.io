@@ -908,8 +908,11 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: var(--z-modal);
-    background: linear-gradient(135deg, 
+    /* Above the page's .panel-header (z-index 1200, see the filters note near the top).
+       Both sit inside #projects' stacking context, so the global --z-modal (900) lost to
+       it and the filter button took clicks aimed at this modal's Close button. */
+    z-index: 1300;
+    background: linear-gradient(135deg,
         rgba(0, 0, 0, 0.8) 0%, 
         rgba(20, 20, 30, 0.9) 100%);
     -webkit-backdrop-filter: var(--backdrop-blur);

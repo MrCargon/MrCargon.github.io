@@ -150,7 +150,11 @@ class Earth extends Planet {
     static _derivativesSupported() {
         try {
             if (typeof document === 'undefined') return false;
-            const r = typeof window !== 'undefined' && window.spaceEnvironment && window.spaceEnvironment.renderer;
+            // The scene being built is kept off window.spaceEnvironment until it is
+            // attached (PageManager._attachPendingSpace), so look there too.
+            const env = typeof window !== 'undefined' && (window.spaceEnvironment
+                || (window.pageManager && window.pageManager._spaceBooting));
+            const r = env && env.renderer;
             if (r && typeof r.getContext === 'function' && typeof WebGL2RenderingContext !== 'undefined' &&
                 r.getContext() instanceof WebGL2RenderingContext) return true;
             const c = document.createElement('canvas');

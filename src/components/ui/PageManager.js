@@ -127,7 +127,7 @@ class PageManager {
                 // Owns a WebGL context of its own, so cleanup is mandatory rather than
                 // optional: leaked contexts are not GC'd and the browser caps how many
                 // a tab may hold.
-                init: () => { this._lifePage = new LifePage(); this._lifePage.init(); },
+                init: () => this._initLifePage(),
                 cleanup: () => { if (this._lifePage) { this._lifePage.cleanup(); this._lifePage = null; } },
                 preload: false
             },
@@ -142,7 +142,7 @@ class PageManager {
                 path: 'src/components/pages/lifePage.html',
                 title: "Conway's Game of Life - Cellular Automata",
                 bundle: 'life',
-                init: () => { this._lifePage = new LifePage(); this._lifePage.init(); },
+                init: () => this._initLifePage(),
                 cleanup: () => { if (this._lifePage) { this._lifePage.cleanup(); this._lifePage = null; } },
                 preload: false
             },
@@ -154,7 +154,7 @@ class PageManager {
                 path: 'src/components/pages/lifePage.html',
                 title: 'Particle Life - Emergent Structure',
                 bundle: 'life',
-                init: () => { this._lifePage = new LifePage(); this._lifePage.init(); },
+                init: () => this._initLifePage(),
                 cleanup: () => { if (this._lifePage) { this._lifePage.cleanup(); this._lifePage = null; } },
                 preload: false
             },
@@ -333,7 +333,7 @@ class PageManager {
      * Purpose: Set up essential components
      * Rule 4: ≤60 lines | Rule 5: 2+ assertions | Rule 1: Simple flow
      */
-    async initializeCore() {
+    initializeCore() {
  // Rule 5: Validate core requirements
         if (!document || !document.body) {
             console.error('Document not ready for core initialization');
@@ -345,13 +345,9 @@ class PageManager {
             return false;
         }
         
- // Initialize space environment if available - but never let the page wait on it
- // for longer than SPACE_WAIT_MS (pages #27).
-        const spaceResult = await this._initSpaceBounded();
-        if (!spaceResult) {
-            console.warn('Space environment initialization failed');
- // Continue without space environment (Rule 6: Allow recovery)
-        }
+ // Start the optional 3D backdrop in the background. The first page never waits on
+ // it (Astra bundle 4, F01): it is attached when ready (_attachPendingSpace).
+        this._spaceInit = this._initSpaceBounded();
         
  // Initialize header manager if available
         const headerResult = this.initializeHeaderManager();
@@ -369,60 +365,79 @@ class PageManager {
     }
 
     /**
-     * Start the 3D backdrop, but give the page only SPACE_WAIT_MS of waiting (pages #27).
+     * Build the 3D backdrop in the background; the page never waits for it.
      *
-     * The backdrop is optional; the portfolio is not. Before this, the first page was
-     * not rendered (and no nav handler was bound) until the scene had loaded three.js,
-     * every texture and warmed the GPU: a slow CDN or a slow phone kept the whole site
-     * behind the loading screen. Past the budget the page goes on without the scene, and
-     * the scene is handed over when it is ready (_adoptLateSpace). While it is still
-     * building it is kept OFF window.spaceEnvironment, so page code never drives a
-     * half-built scene. this.spaceStatus: 'loading' | 'ready' | 'late' | 'failed'
-     * (main.js reads it to know when to lift the loading screen).
+     * The backdrop is optional; the portfolio is not. Pages #27 capped the wait at
+     * SPACE_WAIT_MS, but the first page still waited up to that long (Astra bundle 4,
+     * F01). Now the first page renders at once and the scene is attached when it is
+     * ready (_attachPendingSpace). While it is building it is kept OFF
+     * window.spaceEnvironment, so page code never drives a half-built scene.
+     * SPACE_WAIT_MS is kept only to log a slow scene.
+     * this.spaceStatus: 'loading' | 'late' (still loading past SPACE_WAIT_MS) |
+     * 'pending' (ready, waiting for a committed page) | 'ready' (attached) | 'failed'.
+     * Resolves true when the scene is ready, false when it failed.
      */
-    async _initSpaceBounded() {
+    _initSpaceBounded() {
         this.spaceStatus = 'loading';
-        const spaceInit = this.initializeSpaceEnvironment()
+        this._pendingSpace = null;
+        const slowTimer = setTimeout(() => {
+            if (this.spaceStatus !== 'loading') return;
+            this.spaceStatus = 'late';
+            console.warn(`3D backdrop not ready after ${PageManager.SPACE_WAIT_MS} ms - the page is shown without it until it arrives`);
+        }, PageManager.SPACE_WAIT_MS);
+        return this.initializeSpaceEnvironment()
             .then(ok => {
                 const env = this._spaceBooting || window.spaceEnvironment;
-                const ready = Boolean(ok && env && env.initialized);
-                if (this.spaceStatus === 'late') {
-                    if (ready) this._adoptLateSpace(env);
-                    else this.spaceStatus = 'failed';
-                } else {
-                    this.spaceStatus = ready ? 'ready' : 'failed';
+                if (!(ok && env && env.initialized)) {
+                    this.spaceStatus = 'failed';
+                    return false;
                 }
-                return ok;
+                // Already attached: it was not built by this call.
+                if (window.spaceEnvironment === env) {
+                    this.spaceStatus = 'ready';
+                    return true;
+                }
+                this._pendingSpace = env;
+                this.spaceStatus = 'pending';
+                this._attachPendingSpace();
+                return true;
             })
-            .catch(() => { this.spaceStatus = 'failed'; return false; });
-        let timer = null;
-        const timeout = new Promise(resolve => {
-            timer = setTimeout(() => resolve('slow'), PageManager.SPACE_WAIT_MS);
-        });
-        const first = await Promise.race([spaceInit, timeout]);
-        clearTimeout(timer);
-        if (first !== 'slow') return first;
-
-        console.warn(`3D backdrop not ready after ${PageManager.SPACE_WAIT_MS} ms - showing the page without it`);
-        this.spaceStatus = 'late';
-        const env = window.spaceEnvironment;
-        if (env && !env.initialized) window.spaceEnvironment = null;
-        return false;
+            .catch(() => { this.spaceStatus = 'failed'; return false; })
+            .finally(() => clearTimeout(slowTimer));
     }
 
     /**
-     * Hand a scene that finished after the page was shown over to the current page, in
-     * place (no re-render: the visitor may already be using the page). On Main this is
-     * the scene half of initMainPage; any other page gets the scene as its backdrop.
+     * Start the Life page's controller. It needs three.js, which used to be loaded by
+     * the time any first page rendered (the page waited for the 3D scene). Since the
+     * first page no longer waits (Astra bundle 4, F01), a direct load of #life can
+     * render before three.js is here: start the simulation as soon as it arrives,
+     * unless the visitor has left the page by then.
      */
-    _adoptLateSpace(env, tries = 0) {
-        if (this.isTransitioning && tries < 40) {
-            setTimeout(() => this._adoptLateSpace(env, tries + 1), 250);
-            return;
-        }
+    _initLifePage() {
+        const lp = new LifePage();
+        this._lifePage = lp;
+        if (typeof THREE !== 'undefined') return lp.init();
+        this.waitForThreeJSReady().then((ok) => {
+            if (ok && this._lifePage === lp) lp.init();
+        });
+        return true;
+    }
+
+    /**
+     * Hand a ready scene over to the current page, in place (no re-render: the visitor
+     * may already be using the page). Runs when the scene becomes ready and again each
+     * time a page has finished rendering (navigateToPage), so a scene that is ready
+     * while no page is committed, or mid-transition, waits as _pendingSpace and is
+     * attached by the next committed page (Astra bundle 4, F02). On Main this is the
+     * scene half of initMainPage; any other page gets the scene as its backdrop.
+     */
+    _attachPendingSpace() {
+        const env = this._pendingSpace;
+        if (!env || !this.currentPage || this.isTransitioning) return false;
+        this._pendingSpace = null;
         window.spaceEnvironment = env;
         this.spaceStatus = 'ready';
-        console.log('3D backdrop arrived late - attaching it to the current page');
+        console.log('3D backdrop ready - attaching it to the current page');
         try {
             if (this.currentPage === 'main') {
                 env.setBackgroundMode(false);
@@ -432,13 +447,14 @@ class PageManager {
                 env.connectUIControls();            // binds once per rendered page
                 const timePanel = document.getElementById('time-panel-inline');
                 if (timePanel && env.timeControlUI) env.timeControlUI.attachToContainer(timePanel);
-            } else if (this.currentPage) {
+            } else {
                 this.showSpaceAsBackground();
             }
             this.updateTimeControlsVisibility();
         } catch (e) {
-            console.warn('Late backdrop attach failed:', e);
+            console.warn('Backdrop attach failed:', e);
         }
+        return true;
     }
 
     /**
@@ -481,10 +497,9 @@ class PageManager {
                 const threeJSReady = await this.waitForThreeJSReady();
                 if (threeJSReady && !window.spaceEnvironment) {
                     const env = new SpaceEnvironment();
+                    // Kept off window.spaceEnvironment until it is built and a page has
+                    // committed (_attachPendingSpace); Earth finds its live renderer here.
                     this._spaceBooting = env;
-                    // Published early so Earth can reuse the live renderer - unless the
-                    // page has already gone on without the scene (_initSpaceBounded).
-                    if (this.spaceStatus !== 'late') window.spaceEnvironment = env;
                     await env.init();
                     // Space environment initialized successfully
                     return true;
@@ -804,6 +819,8 @@ class PageManager {
             return false;
         } finally {
             this.isTransitioning = false;
+            // A scene that became ready while this page was loading joins it now (F02).
+            this._attachPendingSpace();
         }
     }
 
@@ -1484,7 +1501,10 @@ class PageManager {
         
         this.navigateToPage(pageName, true);
         
- // Update header active state if headerManager exists
+ // Update header active state if headerManager exists. PageManager now starts
+ // before HeaderManager.js has run (the first page no longer waits for the 3D scene),
+ // so take the instance main.js creates once the header is loaded.
+        if (!this.headerManager && window.headerManager) this.headerManager = window.headerManager;
         if (this.headerManager && this.headerManager.updateActiveLink) {
             this.headerManager.updateActiveLink(pageName);
         }
@@ -3071,7 +3091,8 @@ class PageManager {
                         // cross-origin: no access, by design
                     }
                 });
-                this._watchGameFrame(frame, gameType, opener);
+                if (this._cancelGameWatch) this._cancelGameWatch(); // replaced or retried
+                this._cancelGameWatch = this._watchGameFrame(frame, gameType, opener);
             }
             this.activeGame = gameType;
             this.showGameModal(gameContainer);
@@ -3091,11 +3112,12 @@ class PageManager {
     /**
      * Log a game as loaded only after its frame really loaded; on failure show the
      * visitor a friendly error with a retry (helpers shared with ProjectsPageManager).
+     * Returns the watch's cancel function (or null); handleGameClose calls it (F05).
      */
     _watchGameFrame(frame, gameType, opener) {
         const PPM = window.ProjectsPageManager;
         const url = this.gameAssets[gameType].url;
-        if (!PPM) return false;
+        if (!PPM) return null;
         return PPM.watchGameFrame(frame, url,
             () => console.log(`✅ ${gameType} game loaded`),
             (reason) => {
@@ -3366,6 +3388,12 @@ class PageManager {
             }
 
             this.activeGame = null;
+
+            // The frame check must not draw an error or move focus after the close (F05).
+            if (this._cancelGameWatch) {
+                this._cancelGameWatch();
+                this._cancelGameWatch = null;
+            }
 
             if (this._releaseGameFocus) {
                 this._releaseGameFocus();
@@ -3700,12 +3728,20 @@ class PageManager {
         });
     }
 
+    /** A waiting scene or a game frame check must not act on a destroyed manager. */
+    _cancelBackgroundWork() {
+        this._pendingSpace = null;
+        if (this._cancelGameWatch) this._cancelGameWatch();
+        this._cancelGameWatch = null;
+    }
+
     /**
      * Cleanup all PageManager resources
      * Purpose: Remove event listeners and free memory
      * Rule 7: Proper resource cleanup
      */
     destroy() {
+        this._cancelBackgroundWork();
         // Remove all bound handlers from document/window
         if (this._boundHandlers) {
             if (this._boundHandlers.navigationClick) {
@@ -3786,10 +3822,9 @@ class PageManager {
     }
 }
 
-// How long the first page waits for the optional 3D backdrop before it is shown without
-// it (pages #27). A normal load is ready well inside this (~7 s even on software WebGL);
-// past it the scene is attached when it arrives (_adoptLateSpace). Set BEFORE the
-// auto-initialise below: init() reads it synchronously on the first tick.
+// When a still-loading 3D backdrop is logged as slow (pages #27; diagnostics only since
+// Astra bundle 4: the first page no longer waits for the scene, it is attached when it
+// arrives, _attachPendingSpace). Set BEFORE the auto-initialise below.
 PageManager.SPACE_WAIT_MS = 8000;
 
 // Create global instance

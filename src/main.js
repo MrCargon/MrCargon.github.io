@@ -942,12 +942,22 @@ class ComponentLoader {
 document.addEventListener('DOMContentLoaded', () => { startApp(); });
 
 // Startup budgets (pages #27/#28). The 3D backdrop is optional; the portfolio is not.
-// BACKDROP_WAIT_MS: how long the loading screen waits for the scene once the managers
-// are in (PageManager.SPACE_WAIT_MS gives up a little earlier and renders the page).
+// FIRST_PAGE_WAIT_MS: how long the loading screen waits for PageManager's first page once
+// the managers are in. The scene is not waited for at all (Astra bundle 4, F01): it is
+// attached to the page when it is ready.
 // MAX_MS: hard stop from DOMContentLoaded. However startup goes (a stalled fetch, a
 // throw, a missing script), the content is revealed and the overlay removed by then.
-const STARTUP_BACKDROP_WAIT_MS = 10000;
+const STARTUP_FIRST_PAGE_WAIT_MS = 10000;
 const STARTUP_MAX_MS = 15000;
+
+/** Take the overlay away this instant (no fade): the hard stop's own path (F03). */
+function removeLoadingOverlayNow() {
+    const el = document.getElementById('loading-screen');
+    if (!el) return;
+    el.style.display = 'none';
+    el.setAttribute('aria-hidden', 'true');
+    el.setAttribute('aria-busy', 'false');
+}
 
 /** Remove the loading overlay, with or without the LoadingScreen class. */
 function hideLoadingOverlay() {
@@ -959,8 +969,7 @@ function hideLoadingOverlay() {
     } catch (e) {
         console.warn('LoadingScreen.hide failed:', e);
     }
-    const el = document.getElementById('loading-screen');
-    if (el) { el.style.display = 'none'; el.setAttribute('aria-hidden', 'true'); }
+    removeLoadingOverlayNow();
 }
 
 function revealContent() {
@@ -969,27 +978,24 @@ function revealContent() {
 }
 
 /**
- * Wait for the 3D scene, but only as long as waiting is worth it: resolves when the
- * scene is ready, when PageManager has given up on it or found it unavailable and has
- * rendered the first page, or at maxMs (pages #27: this used to poll 20 s even after
- * three.js had already failed).
+ * Wait until PageManager has rendered its first page (or has given up starting), at
+ * most maxMs. The 3D scene is not part of this: it loads in the background and is
+ * attached when ready (pages #27, Astra bundle 4 F01).
  */
-function waitForBackdrop(maxMs) {
+function waitForFirstPage(maxMs) {
     return new Promise((resolve) => {
         const started = performance.now();
         const timer = setInterval(() => {
-            const env = window.spaceEnvironment;
             const pm = window.pageManager;
-            const settled = pm && pm.spaceStatus && pm.spaceStatus !== 'loading' && pm.currentPage;
-            if (env?.initialized || settled) {
+            if (pm && pm.currentPage && !pm.isTransitioning) {
                 clearInterval(timer);
                 resolve(true);
             } else if (performance.now() - started >= maxMs) {
                 clearInterval(timer);
-                console.warn('⚠️ 3D backdrop still loading - showing the page without waiting');
+                console.warn('⚠️ First page still loading - lifting the loading screen anyway');
                 resolve(false);
             }
-        }, 100);
+        }, 50);
     });
 }
 
@@ -1025,23 +1031,33 @@ async function loadShellComponents(startTime) {
  */
 async function startApp() {
     const startTime = performance.now();
+    const deadline = startTime + STARTUP_MAX_MS;
     let finished = false;
-    let safety = null;
     const finish = (errorMessage) => {
         if (finished) return;
         finished = true;
-        clearTimeout(safety);
         revealContent();
+        // Ordinary dismissal delays never run past the hard stop (F03).
+        const budget = Math.max(0, deadline - performance.now());
         if (errorMessage) {
             try { window.loadingScreen?.setError(errorMessage); } catch (e) { console.warn('setError failed:', e); }
-            setTimeout(hideLoadingOverlay, 3000);
+            setTimeout(hideLoadingOverlay, Math.min(3000, budget));
         } else {
-            setTimeout(hideLoadingOverlay, 200);
+            setTimeout(hideLoadingOverlay, Math.min(200, budget));
         }
     };
-    safety = setTimeout(() => {
-        console.warn(`⚠️ Startup still busy after ${STARTUP_MAX_MS} ms - showing the page`);
-        finish(null);
+    // The hard stop stays armed after finish() and removes the overlay itself, at the
+    // deadline, without a fade (Astra bundle 4, F03: it used to go through finish()'s
+    // delays and the fade, so it landed ~0.7 s late, and a late error ~3 s late).
+    setTimeout(() => {
+        const el = document.getElementById('loading-screen');
+        const showing = el && el.style.display !== 'none';
+        if (!finished) {
+            console.warn(`⚠️ Startup still busy after ${STARTUP_MAX_MS} ms - showing the page`);
+            finished = true;
+            revealContent();
+        }
+        if (showing) removeLoadingOverlayNow();
     }, STARTUP_MAX_MS);
 
     try {
@@ -1060,8 +1076,8 @@ async function startApp() {
         await loadPageManagers();
         window.loadingScreen?.completePhase('scene');
 
-        console.log('⏳ Waiting for SpaceEnvironment to initialize...');
-        await waitForBackdrop(STARTUP_BACKDROP_WAIT_MS);
+        console.log('⏳ Waiting for the first page...');
+        await waitForFirstPage(STARTUP_FIRST_PAGE_WAIT_MS);
         window.loadingScreen?.completePhase('textures');
 
         if (!window.pageManager) console.warn('⚠️ PageManager auto-initialization may have failed');

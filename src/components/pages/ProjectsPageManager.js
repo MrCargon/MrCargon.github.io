@@ -366,8 +366,13 @@ class ProjectsPageManager {
  // Reset state on error
             this.activeGame = null;
         } finally {
- // Reset button after delay
-            setTimeout(() => this.setButtonLoading(button, false), 1000);
+ // Reset button after delay. Tracked: a close re-enables it at once (A01).
+            if (this.openerResetTimer) clearTimeout(this.openerResetTimer);
+            this.gameOpener = button;
+            this.openerResetTimer = setTimeout(() => {
+                this.openerResetTimer = null;
+                this.setButtonLoading(button, false);
+            }, 1000);
         }
     }
     
@@ -376,10 +381,11 @@ class ProjectsPageManager {
      * visitor a friendly error with a retry.
      */
     startGameFrame(gameType) {
+        this.cancelGameWatch(); // a retry replaces the old frame
         this.launchExternalGame(gameType);
         const url = this.gameAssets[gameType].url;
         const frame = this.gameContent.querySelector('iframe');
-        ProjectsPageManager.watchGameFrame(frame, url,
+        this.gameWatchCancel = ProjectsPageManager.watchGameFrame(frame, url,
             () => console.log(`✅ ${gameType} game launched successfully`),
             (reason) => {
                 console.warn(`⚠️ ${gameType} game failed to load (${reason})`);
@@ -387,6 +393,12 @@ class ProjectsPageManager {
                     if (this.activeGame === gameType) this.startGameFrame(gameType);
                 });
             });
+    }
+
+    /** Stop the current game frame's load check, if any (F05). */
+    cancelGameWatch() {
+        if (typeof this.gameWatchCancel === 'function') this.gameWatchCancel();
+        this.gameWatchCancel = null;
     }
 
     /**
@@ -484,6 +496,18 @@ class ProjectsPageManager {
         // Cleared for every game: external (iframe) games never enter gameInstances,
         // and leaving this set blocked relaunching the same game.
         this.activeGame = null;
+
+        // The frame check must not draw an error or move focus after the close (F05).
+        this.cancelGameWatch();
+
+        // The opener is still disabled for up to 1 s after launch; focus() on a
+        // disabled button does nothing, so enable it before focus goes back (A01).
+        if (this.openerResetTimer) {
+            clearTimeout(this.openerResetTimer);
+            this.openerResetTimer = null;
+            if (this.gameOpener) this.setButtonLoading(this.gameOpener, false);
+        }
+        this.gameOpener = null;
 
         if (this.releaseGameFocus) {
             this.releaseGameFocus();
@@ -734,6 +758,10 @@ class ProjectsPageManager {
             
  // Keyboard accessibility
             const keyHandler = (e) => {
+                // Only for the card itself. A button inside it (Play, Details) handles its
+                // own Enter/Space; catching those here launched the game a second way that
+                // PageManager's close never undid (opener left disabled, focus lost: A01).
+                if (e.target !== card) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     this.handleCardActivate(card);
@@ -1371,6 +1399,7 @@ class ProjectsPageManager {
             clearTimeout(this.pendingLaunchTimer);
             this.pendingLaunchTimer = null;
         }
+        this.cancelGameWatch();
         if (this.gameHideTimer) {
             clearTimeout(this.gameHideTimer);
             this.gameHideTimer = null;
@@ -1419,32 +1448,47 @@ class ProjectsPageManager {
      * mrcargon.github.io/game-*) are checked properly: a failed navigation leaves no
      * readable document, and a 404 page is caught by a HEAD request (connect-src 'self').
      * A cross-origin frame (local dev) cannot be read at all, so there 'load' is all we get.
-     * Calls exactly one of onReady() / onFail(reason), and neither if the frame is gone.
+     * Calls exactly one of onReady() / onFail(reason), and neither if the frame is gone
+     * or the watch was cancelled. Returns cancel(): call it when the game closes, is
+     * replaced or retried (Astra bundle 4, F05: the frame stays connected through the
+     * 300 ms close animation, so a check failing then drew the error and took focus).
+     * Returns null if there is nothing to watch.
      */
     static watchGameFrame(frame, url, onReady, onFail, timeoutMs = 20000) {
-        if (!frame || typeof url !== 'string') return false;
+        if (!frame || typeof url !== 'string') return null;
         let settled = false;
         let timer = null;
-        const finish = (ok, reason) => {
-            if (settled) return;
+        const aborter = typeof AbortController === 'function' ? new AbortController() : null;
+        let onLoad = null;
+        const stop = () => {
             settled = true;
             clearTimeout(timer);
+            frame.removeEventListener('load', onLoad);
+        };
+        const finish = (ok, reason) => {
+            if (settled) return;
+            stop();
             if (!frame.isConnected) return; // closed or replaced meanwhile
             if (ok) onReady(); else onFail(reason);
         };
-        timer = setTimeout(() => finish(false, 'timed out'), timeoutMs);
-        frame.addEventListener('load', () => {
+        onLoad = () => {
             let target;
             try { target = new window.URL(url, window.location.href); } catch { finish(false, 'bad URL'); return; }
             if (target.origin !== window.location.origin) { finish(true); return; }
             let doc = null;
             try { doc = frame.contentDocument; } catch { doc = null; }
             if (!doc) { finish(false, 'error page'); return; }
-            fetch(target.href, { method: 'HEAD', cache: 'no-store' })
+            fetch(target.href, { method: 'HEAD', cache: 'no-store', signal: aborter ? aborter.signal : undefined })
                 .then((r) => finish(r.ok, `HTTP ${r.status}`))
                 .catch(() => finish(false, 'network error'));
-        }, { once: true });
-        return true;
+        };
+        timer = setTimeout(() => finish(false, 'timed out'), timeoutMs);
+        frame.addEventListener('load', onLoad, { once: true });
+        return () => {
+            if (settled) return;
+            stop();
+            if (aborter) aborter.abort();
+        };
     }
 
     /** Replace a game frame with a friendly message, a Try again button and a new-tab link. */
@@ -1470,46 +1514,56 @@ class ProjectsPageManager {
     /**
      * Keep keyboard focus inside an open modal: Tab and Shift+Tab wrap, and focus that
      * escapes (e.g. tabbing out of the game iframe, whose keys we never see) is pulled
-     * back. Focuses the modal's first control. Returns release(): removes the trap and
-     * puts focus back on the first of `returnTargets` still on screen (the button that
-     * opened the modal, then fallbacks for when that button has gone).
+     * back. Focuses the modal's first control. Only controls that can really take focus
+     * count (shown, visible, enabled, not tabindex -1, not inert); with none, focus goes
+     * to the dialog itself (tabindex -1) instead of Tab doing nothing (Astra bundle 4,
+     * A02). Returns release(): removes the trap and puts focus back on the first of
+     * `returnTargets` that really takes it (the button that opened the modal, then
+     * fallbacks for when that button has gone or is disabled; A01).
      */
     static trapFocus(container, returnTargets = []) {
         if (!container) return () => {};
-        const SELECTOR = 'a[href], button:not([disabled]), iframe, input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
-        const shown = (el) => el && el.isConnected && el.getClientRects().length > 0;
-        const focusables = () => Array.from(container.querySelectorAll(SELECTOR)).filter(shown);
+        const SELECTOR = 'a[href], button, iframe, input, select, textarea, [tabindex]';
+        const usable = (el) => {
+            if (!el || !el.isConnected || el.getClientRects().length === 0) return false;
+            if (el.disabled || el.tabIndex < 0 || (el.closest && el.closest('[inert]'))) return false;
+            return window.getComputedStyle(el).visibility === 'visible';
+        };
+        const focusables = () => Array.from(container.querySelectorAll(SELECTOR)).filter(usable);
+        if (!container.hasAttribute('tabindex')) container.setAttribute('tabindex', '-1');
+        const focusTo = (el) => {
+            try { el.focus(); } catch { return false; }
+            return document.activeElement === el;
+        };
+        // First usable control, else the dialog itself.
+        const focusStart = (list = focusables()) => {
+            if (list.length && focusTo(list[0])) return true;
+            return focusTo(container);
+        };
         const onKey = (e) => {
             if (e.key !== 'Tab') return;
             const list = focusables();
-            if (list.length === 0) { e.preventDefault(); return; }
+            const active = document.activeElement;
+            if (list.length === 0) { e.preventDefault(); focusTo(container); return; }
             const first = list[0];
             const last = list[list.length - 1];
-            const active = document.activeElement;
-            if (!container.contains(active)) { e.preventDefault(); first.focus(); }
-            else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
-            else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+            if (!container.contains(active) || active === container) { e.preventDefault(); focusStart(list); }
+            else if (e.shiftKey && active === first) { e.preventDefault(); if (!focusTo(last)) focusTo(container); }
+            else if (!e.shiftKey && active === last) { e.preventDefault(); if (!focusTo(first)) focusTo(container); }
         };
-        const onFocusIn = (e) => {
-            if (container.contains(e.target)) return;
-            const list = focusables();
-            if (list.length) list[0].focus();
-        };
+        const onFocusIn = (e) => { if (!container.contains(e.target)) focusStart(); };
         document.addEventListener('keydown', onKey, true);
         document.addEventListener('focusin', onFocusIn, true);
         // The modal's controls may still be visibility:hidden for a moment while its
-        // open transition starts, and focus() on a hidden element does nothing; so try
-        // now and then a few more times (bounded, ~0.6 s) until focus is inside.
+        // open transition starts; so try now and then a few more times (bounded,
+        // ~0.6 s) until a control inside has focus (the dialog itself is the fallback).
         let released = false;
-        const focusStart = () => {
-            const start = focusables()[0];
-            if (start) start.focus();
-        };
+        const onControl = () => container.contains(document.activeElement) && document.activeElement !== container;
         focusStart();
         let tries = 0;
         const startTimer = setInterval(() => {
             tries++;
-            if (released || tries > 10 || container.contains(document.activeElement)) {
+            if (released || tries > 10 || onControl()) {
                 clearInterval(startTimer);
                 return;
             }
@@ -1521,8 +1575,14 @@ class ProjectsPageManager {
             clearInterval(startTimer);
             document.removeEventListener('keydown', onKey, true);
             document.removeEventListener('focusin', onFocusIn, true);
-            const back = returnTargets.find((el) => shown(el) && typeof el.focus === 'function');
-            if (back) back.focus();
+            for (const el of returnTargets) {
+                if (container.contains(el) || !usable(el) || typeof el.focus !== 'function') continue;
+                if (focusTo(el)) return;
+            }
+            // Last resort, e.g. the card itself (a div, not tabbable): any target that takes focus.
+            for (const el of returnTargets) {
+                if (el && el.isConnected && !container.contains(el) && focusTo(el)) return;
+            }
         };
     }
 

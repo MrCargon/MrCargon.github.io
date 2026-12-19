@@ -78,6 +78,7 @@ class SolarSystem {
         this.planetData = {
             sun: {
                 name: "Sun",
+                diameterKm: 1391400, // NASA Sun Fact Sheet: volumetric mean radius 695,700 km
                 radius: 20,
                 texturePath: "src/assets/textures/sun/sun_map.jpg"
             },
@@ -94,6 +95,12 @@ class SolarSystem {
                     texturePath: "src/assets/textures/planets/mercury/mercury_map.jpg",
                     bumpMapPath: "src/assets/textures/planets/mercury/mercury_bump.jpg",
                     description: "The smallest and innermost planet in the Solar System.",
+                    // Real facts for the info card (P01). diameterKm = equatorial diameter,
+                    // distanceFromSunMillionKm = mean distance (semi-major axis), both from the
+                    // NASA Planetary Fact Sheet https://nssdc.gsfc.nasa.gov/planetary/factsheet/
+                    // Never derive facts from radius / distance / orbitSpeed: those are display scale.
+                    diameterKm: 4879,
+                    distanceFromSunMillionKm: 57.9,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     // Source: https://ssd.jpl.nasa.gov/planets/approx_pos.html
                     orbitalElements: {
@@ -119,6 +126,8 @@ class SolarSystem {
                     bumpMapPath: "src/assets/textures/planets/venus/venus_bump.jpg",
                     cloudsPath: "src/assets/textures/planets/venus/venus_clouds.jpg",
                     description: "The second planet from the Sun with a thick toxic atmosphere.",
+                    diameterKm: 12104,
+                    distanceFromSunMillionKm: 108.2,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 45, // a (scaled from 0.723 AU)
@@ -150,6 +159,8 @@ class SolarSystem {
                     cloudsPath: "src/assets/textures/planets/earth/earth_clouds.jpg",
                     specularMapPath: "src/assets/textures/planets/earth/earth_specular.jpg",
                     description: "Our home planet, the only known celestial body to harbor life.",
+                    diameterKm: 12756,
+                    distanceFromSunMillionKm: 149.6,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 60, // a (scaled from 1.000 AU)
@@ -172,6 +183,8 @@ class SolarSystem {
                     orbitalPeriodDays: 686.980, // Phase 2: NASA JPL Horizons orbital period
                     texturePath: "src/assets/textures/planets/mars/mars_map.jpg",
                     description: "The Red Planet, known for its iron oxide surface.",
+                    diameterKm: 6792,
+                    distanceFromSunMillionKm: 228.0,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 92, // a (scaled from 1.524 AU)
@@ -194,6 +207,8 @@ class SolarSystem {
                     orbitalPeriodDays: 4332.589, // Phase 2: NASA JPL Horizons orbital period (~11.86 years)
                     texturePath: "src/assets/textures/planets/jupiter/jupiter_map.jpg",
                     description: "The largest planet in our Solar System, a gas giant.",
+                    diameterKm: 142984,
+                    distanceFromSunMillionKm: 778.5,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 312, // a (scaled from 5.203 AU)
@@ -218,6 +233,8 @@ class SolarSystem {
                     ringsPath: "src/assets/textures/planets/saturn/saturn_rings.jpg",
                     ringsColorPath: "src/assets/textures/planets/saturn/saturn_rings_color.jpg",
                     description: "Known for its prominent ring system composed of ice and rock particles.",
+                    diameterKm: 120536,
+                    distanceFromSunMillionKm: 1432.0,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 572, // a (scaled from 9.537 AU)
@@ -242,6 +259,8 @@ class SolarSystem {
                     ringsPath: "src/assets/textures/planets/uranus/uranus_rings.jpg",
                     ringsColorPath: "src/assets/textures/planets/uranus/uranus_rings_color.jpg",
                     description: "An ice giant with a tilted rotation axis of 97.8 degrees.",
+                    diameterKm: 51118,
+                    distanceFromSunMillionKm: 2867.0,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 1151, // a (scaled from 19.191 AU)
@@ -264,6 +283,8 @@ class SolarSystem {
                     orbitalPeriodDays: 60182, // Phase 2: NASA JPL Horizons orbital period (~164.8 years)
                     texturePath: "src/assets/textures/planets/neptune/neptune_map.jpg",
                     description: "The windiest planet in our Solar System, with winds up to 2,100 km/h.",
+                    diameterKm: 49528,
+                    distanceFromSunMillionKm: 4515.0,
                     // NASA JPL Horizons orbital elements (Epoch J2000.0)
                     orbitalElements: {
                         semiMajorAxis: 1804, // a (scaled from 30.069 AU)
@@ -564,28 +585,48 @@ class SolarSystem {
         return this.showOrbits;
     }
     
+    /**
+     * Facts for the planet info card (astra roast P01). Every number comes from the real
+     * constants stored with each body (diameterKm, distanceFromSunMillionKm,
+     * orbitalPeriodDays), never from the render parameters: radius, distance and
+     * orbitSpeed are display scale and animation speed, which is how Earth used to show
+     * a 25,484 km diameter, 90 million km from the Sun and a 36,500-day year.
+     */
     getPlanetInfo(planetName) {
+        const fmt = (n, digits = 0) => Number(n).toLocaleString('en-US', {
+            minimumFractionDigits: digits, maximumFractionDigits: digits
+        });
         if (planetName === 'Sun') {
             return {
                 name: this.planetData.sun.name,
                 description: "The star at the center of our Solar System.",
-                diameter: "1,392,700 km",
+                diameter: `${fmt(this.planetData.sun.diameterKm)} km`,
                 distanceFromSun: "0 km",
                 orbitalPeriod: "N/A"
             };
         }
-        
-        const planet = this.planetData.planets.find(p => 
+
+        const planet = this.planetData.planets.find(p =>
             p.name.toLowerCase() === planetName.toLowerCase());
-            
+
         if (!planet) return null;
-        
+
+        const na = 'N/A';
+        const mkm = planet.distanceFromSunMillionKm;
+        const days = planet.orbitalPeriodDays;
+        // Short strings: the card has three narrow columns on desktop.
+        let orbitalPeriod = na;
+        if (days > 0) {
+            orbitalPeriod = days < 1000
+                ? `${fmt(days, days < 400 ? 2 : 0)} days`
+                : `${fmt(days / 365.25, 1)} years`;
+        }
         return {
             name: planet.name,
             description: planet.description,
-            diameter: `${planet.radius * 12742} km`, // Simplified conversion
-            distanceFromSun: `${planet.distance * 1500000} km`, // Simplified conversion
-            orbitalPeriod: `${Math.round(365 / planet.orbitSpeed)} Earth days` // Simplified
+            diameter: planet.diameterKm > 0 ? `${fmt(planet.diameterKm)} km` : na,
+            distanceFromSun: mkm > 0 ? `${fmt(mkm, mkm < 1000 ? 1 : 0)} million km` : na,
+            orbitalPeriod
         };
     }
     
